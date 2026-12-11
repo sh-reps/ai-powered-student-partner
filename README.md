@@ -33,7 +33,7 @@ with official KTU systems, and voice interaction.
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -51,9 +51,32 @@ uvicorn app.main:app --reload --app-dir backend
 The API health check is available at `http://127.0.0.1:8000/api/health`; FastAPI
 docs are at `http://127.0.0.1:8000/docs`.
 
-Copy `frontend/.env.example` to `frontend/.env.local` when a Supabase project is
-created. Never commit `.env` files, API keys, passwords, or Supabase service-role
-keys.
+## Supabase setup
+
+1. In Supabase Project Settings, copy the project URL and publishable key into
+   `frontend/.env.local` using `frontend/.env.example` as the template. Restart
+   Vite after changing the file. Do not use the service-role key in the frontend.
+2. In the Supabase SQL Editor, run
+   `supabase/migrations/202612110001_phase_one_identity_academic_content.sql`
+   once for this project. New accounts then receive a student profile and
+   student role automatically.
+3. Add `http://localhost:5173` to the Supabase Auth redirect URL allowlist for
+   local email confirmation.
+4. To grant coordinator access, find the account UUID under Authentication >
+   Users and run this as a project administrator in the SQL Editor:
+
+   ```sql
+   update public.user_roles
+   set role = 'coordinator'
+   where user_id = 'PASTE-USER-UUID-HERE';
+   ```
+
+   Authenticated users cannot assign or change roles themselves. Row-level
+   security allows students to read academic content, while only coordinators
+   can create, edit, or delete it.
+
+Each developer needs their own `frontend/.env.local`; it is ignored by Git.
+Never commit `.env` files, passwords, or Supabase service-role keys.
 
 ## Build phases
 

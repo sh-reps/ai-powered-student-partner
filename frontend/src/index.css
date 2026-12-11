@@ -15,6 +15,7 @@
   --accent: #2868e8;
   --accent-hover: #1d55c4;
   --focus: #91b4ff;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
 
   font-optical-sizing: auto;
 }

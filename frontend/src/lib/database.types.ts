@@ -24,6 +24,7 @@ export type SyllabusEntry = {
   subject_name: string
   title: string
   content: string
+  pdf_path: string | null
   created_by: string
   created_at: string
   updated_at: string
@@ -33,6 +34,7 @@ export type Announcement = {
   id: string
   title: string
   body: string
+  poster_path: string | null
   published_at: string
   created_by: string
   created_at: string

@@ -56,10 +56,10 @@ docs are at `http://127.0.0.1:8000/docs`.
 1. In Supabase Project Settings, copy the project URL and publishable key into
    `frontend/.env.local` using `frontend/.env.example` as the template. Restart
    Vite after changing the file. Do not use the service-role key in the frontend.
-2. In the Supabase SQL Editor, run
-   `supabase/migrations/202612110001_phase_one_identity_academic_content.sql`
-   once for this project. New accounts then receive a student profile and
-   student role automatically.
+2. In the Supabase SQL Editor, run the files in `supabase/migrations` in
+   filename order. New accounts receive a student profile and role
+   automatically; the later migration also configures private attachment
+   storage for syllabus PDFs and announcement posters.
 3. Add `http://localhost:5173` to the Supabase Auth redirect URL allowlist for
    local email confirmation.
 4. To grant coordinator access, find the account UUID under Authentication >
@@ -74,6 +74,10 @@ docs are at `http://127.0.0.1:8000/docs`.
    Authenticated users cannot assign or change roles themselves. Row-level
    security allows students to read academic content, while only coordinators
    can create, edit, or delete it.
+
+Coordinators can attach an optional PDF (up to 10 MB) to a syllabus entry or a
+JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files are stored in a
+private Supabase Storage bucket and displayed using temporary signed links.
 
 Each developer needs their own `frontend/.env.local`; it is ignored by Git.
 Never commit `.env` files, passwords, or Supabase service-role keys.

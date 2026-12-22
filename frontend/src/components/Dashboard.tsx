@@ -8,13 +8,14 @@ import type {
   SyllabusEntry,
 } from '../lib/database.types'
 import type { AppSupabaseClient } from '../lib/supabase'
+import Resources from './resources/Resources'
 
 type DashboardProps = {
   client: AppSupabaseClient
   user: User
 }
 
-type TabKey = 'overview' | 'syllabus' | 'announcements' | 'events' | 'profile'
+type TabKey = 'overview' | 'syllabus' | 'announcements' | 'events' | 'resources' | 'profile'
 type ContentTab = Extract<TabKey, 'syllabus' | 'announcements' | 'events'>
 type Notice = { kind: 'success' | 'error'; text: string }
 
@@ -132,6 +133,7 @@ const navigation: { key: TabKey; label: string }[] = [
   { key: 'syllabus', label: 'Syllabus' },
   { key: 'announcements', label: 'Announcements' },
   { key: 'events', label: 'Events' },
+  { key: 'resources', label: 'Resources' },
   { key: 'profile', label: 'My profile' },
 ]
 
@@ -210,6 +212,14 @@ function NavIcon({ tab }: { tab: TabKey }) {
       <svg {...common}>
         <rect height="17" rx="2.5" width="18" x="3" y="4.5" />
         <path d="M7.5 2.5v4M16.5 2.5v4M3 9.5h18M7 13h3M7 16h6" />
+      </svg>
+    )
+  }
+  if (tab === 'resources') {
+    return (
+      <svg {...common}>
+        <path d="M5 3.5h9l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20z" />
+        <path d="M14 3.5V9h5M8 13h8M8 16h8" />
       </svg>
     )
   }
@@ -828,6 +838,8 @@ function Dashboard({ client, user }: DashboardProps) {
               setForm={setProfileForm}
               onSubmit={handleProfileSave}
             />
+          ) : !loadError && activeTab === 'resources' ? (
+            <Resources client={client} role={role} user={user} />
           ) : !loadError && isContentTab(activeTab) ? (
             <ContentPage
               activeTab={activeTab}

@@ -79,6 +79,48 @@ Coordinators can attach an optional PDF (up to 10 MB) to a syllabus entry or a
 JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files are stored in a
 private Supabase Storage bucket and displayed using temporary signed links.
 
+## Resources module
+
+The Resources section organizes PDFs by batch (2019 or 2024), department,
+semester, and course. Each course has Syllabus, Notes, and PYQ tabs. Use the
+search field to find a course by code or name. Departments and courses are
+added to the catalog when a resource is first uploaded for them.
+
+Run `supabase/migrations/202612220001_resources.sql` in the Supabase SQL Editor
+after the existing migrations. Resource PDFs are private, limited to 10 MB, and
+stored in the `resource-files` bucket. Students' uploads remain pending until a
+coordinator approves them; students can see their own upload status and any
+rejection reason under **My uploads**. Coordinators can publish directly, review
+pending requests, and edit or delete resources.
+
+### Test as a student
+
+1. Sign in with a student account and open **Resources**.
+2. Upload a PDF with a batch, department, semester, course code, subject name,
+   resource type, and title. Confirm it appears under **My uploads** with
+   **pending** status and is not shown in the public course tabs.
+3. Sign in as a different student in a separate browser session. Confirm the
+   first student's pending upload does not appear in **Browse** or **My uploads**.
+   The private storage policy also prevents the second student from creating a
+   signed link for that pending PDF.
+
+### Test as a coordinator
+
+1. Promote a test account from the Supabase SQL Editor:
+
+   ```sql
+   update public.user_roles
+   set role = 'coordinator'
+   where user_id = 'PASTE-TEST-USER-UUID-HERE';
+   ```
+
+2. Sign in with that account, open **Resources**, and check the count in
+   **Pending requests**. Open a request to preview its PDF, then approve it or
+   reject it with a reason.
+3. Confirm an approved PDF is visible to students, while a rejected resource
+   shows its reason to its uploader. Upload another PDF as coordinator and
+   confirm it is approved immediately; test editing and deleting a resource.
+
 Each developer needs their own `frontend/.env.local`; it is ignored by Git.
 Never commit `.env` files, passwords, or Supabase service-role keys.
 

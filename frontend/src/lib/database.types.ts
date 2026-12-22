@@ -53,6 +53,43 @@ export type CampusEvent = {
   updated_at: string
 }
 
+export type ResourceBatch = '2019' | '2024'
+export type ResourceType = 'syllabus' | 'notes' | 'pyq'
+export type ResourceStatus = 'pending' | 'approved' | 'rejected'
+
+export type Department = {
+  id: string
+  name: string
+  created_at: string
+  updated_at: string
+}
+
+export type Course = {
+  id: string
+  batch: ResourceBatch
+  department_id: string
+  semester: number
+  code: string
+  name: string
+  created_at: string
+  updated_at: string
+}
+
+export type Resource = {
+  id: string
+  course_id: string
+  type: ResourceType
+  title: string
+  file_path: string
+  status: ResourceStatus
+  uploaded_by: string
+  reviewed_by: string | null
+  reviewed_at: string | null
+  rejection_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type Database = {
   public: {
     Tables: {
@@ -84,6 +121,23 @@ export type Database = {
         Omit<CampusEvent, 'id' | 'created_at' | 'updated_at'> &
           Partial<Pick<CampusEvent, 'id' | 'created_at' | 'updated_at'>>,
         Partial<Omit<CampusEvent, 'id' | 'created_at' | 'updated_at'>>
+      >
+      departments: Table<
+        Department,
+        Pick<Department, 'name'> & Partial<Pick<Department, 'id' | 'created_at' | 'updated_at'>>,
+        never
+      >
+      courses: Table<
+        Course,
+        Omit<Course, 'id' | 'created_at' | 'updated_at'> &
+          Partial<Pick<Course, 'id' | 'created_at' | 'updated_at'>>,
+        never
+      >
+      resources: Table<
+        Resource,
+        Omit<Resource, 'id' | 'created_at' | 'updated_at'> &
+          Partial<Pick<Resource, 'id' | 'created_at' | 'updated_at'>>,
+        Partial<Omit<Resource, 'id' | 'created_at' | 'updated_at'>>
       >
     }
     Views: Record<string, never>

@@ -1,22 +1,74 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { User } from '@supabase/supabase-js'
+import parseSpreadsheet from 'tabularjs'
 import type {
   Announcement,
+  AdminAccount,
   AppRole,
+  BehaviorReport,
   CampusEvent,
   Profile,
   SyllabusEntry,
+  TeacherDirectoryEntry,
 } from '../lib/database.types'
-import type { AppSupabaseClient } from '../lib/supabase'
+import { getFunctionErrorMessage, type AppSupabaseClient } from '../lib/supabase'
 
 type DashboardProps = {
   client: AppSupabaseClient
   user: User
 }
 
-type TabKey = 'overview' | 'syllabus' | 'announcements' | 'events' | 'profile'
+type TabKey =
+  | 'overview'
+  | 'syllabus'
+  | 'announcements'
+  | 'events'
+  | 'teachers'
+  | 'cohort'
+  | 'reports'
+  | 'admin'
+  | 'profile'
 type ContentTab = Extract<TabKey, 'syllabus' | 'announcements' | 'events'>
 type Notice = { kind: 'success' | 'error'; text: string }
+const currentYear = new Date().getFullYear()
+type ProfileForm = {
+  full_name: string
+  department: string
+  semester: string
+  admission_year: string
+  skills: string
+  interests: string
+  github_url: string
+  linkedin_url: string
+  title: string
+  bio: string
+}
+
+function roleLabel(role: AppRole) {
+  switch (role) {
+    case 'coordinator':
+    case 'student_coordinator':
+      return 'Student coordinator'
+    case 'main_coordinator':
+      return 'Main coordinator'
+    case 'teacher':
+      return 'Teacher'
+    default:
+      return 'Student'
+  }
+}
+
+function canManageAcademicContent(role: AppRole) {
+  return role !== 'student'
+}
+
+function canManageCohorts(role: AppRole) {
+  return role === 'student_coordinator' || role === 'main_coordinator'
+}
+
+function canManageCoordinatorTools(role: AppRole) {
+  return role === 'main_coordinator'
+}
 
 type ContentDraft = {
   semester: string
@@ -49,11 +101,72 @@ type ContentTextField =
   | 'ends_at'
   | 'location'
 
-type AttachmentKind = 'pdf' | 'poster'
+type AttachmentKind = 'pdf' | 'poster' | 'evidence'
 
 const attachmentsBucket = 'student-partner-attachments'
 const maxPdfSize = 10 * 1024 * 1024
 const maxPosterSize = 5 * 1024 * 1024
+const maxStudentImportFileSize = 5 * 1024 * 1024
+const maxStudentImportRows = 250
+
+type StudentImportRow = {
+  rowNumber: number
+  admissionNumber: string
+  email: string
+}
+
+type StudentImportResult = {
+  rowNumber: number
+  admissionNumber: string
+  email: string
+  status: 'imported' | 'skipped'
+  message: string
+}
+
+async function parseStudentSpreadsheet(file: File): Promise<StudentImportRow[]> {
+  const extension = file.name.split('.').pop()?.toLowerCase()
+  if (!extension || !['csv', 'xlsx'].includes(extension)) {
+    throw new Error('Choose a .csv or .xlsx spreadsheet.')
+  }
+  if (file.size > maxStudentImportFileSize) {
+    throw new Error('Spreadsheet files must be 5 MB or smaller.')
+  }
+
+  const workbook = await parseSpreadsheet(file, { extension })
+  const rows = workbook.worksheets[0]?.data
+  if (!rows || rows.length < 2) {
+    throw new Error('The first worksheet must contain a header row and at least one student.')
+  }
+  if (rows.length - 1 > maxStudentImportRows) {
+    throw new Error(`Import up to ${maxStudentImportRows} student rows at a time.`)
+  }
+
+  const headers = rows[0].map((cell) =>
+    String(cell ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ''),
+  )
+  const admissionIndex = headers.findIndex((header) =>
+    ['admissionnumber', 'admissionno', 'username'].includes(header),
+  )
+  const emailIndex = headers.findIndex((header) =>
+    ['email', 'emailid', 'emailaddress'].includes(header),
+  )
+  if (admissionIndex < 0 || emailIndex < 0) {
+    throw new Error('The header row needs an admission number (or username) and an email column.')
+  }
+
+  return rows.slice(1).flatMap((row, index) => {
+    const admission = row[admissionIndex]
+    const email = row[emailIndex]
+    const admissionNumber = String(admission ?? '').trim()
+    const emailAddress = String(email ?? '').trim()
+    if (!admissionNumber && !emailAddress) return []
+    return [{
+      rowNumber: index + 2,
+      admissionNumber,
+      email: emailAddress,
+    }]
+  })
+}
 
 const emptyDraft: ContentDraft = {
   semester: '',
@@ -91,7 +204,7 @@ function validateAttachment(file: File, kind: AttachmentKind) {
   return null
 }
 
-function attachmentPath(folder: 'syllabus' | 'announcements', userId: string, file: File) {
+function attachmentPath(folder: 'syllabus' | 'announcements' | 'reports', userId: string, file: File) {
   const safeName =
     file.name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'attachment'
   return `${folder}/${userId}/${crypto.randomUUID()}-${safeName}`
@@ -99,7 +212,7 @@ function attachmentPath(folder: 'syllabus' | 'announcements', userId: string, fi
 
 async function uploadAttachment(
   client: AppSupabaseClient,
-  folder: 'syllabus' | 'announcements',
+  folder: 'syllabus' | 'announcements' | 'reports',
   userId: string,
   file: File,
 ) {
@@ -132,6 +245,10 @@ const navigation: { key: TabKey; label: string }[] = [
   { key: 'syllabus', label: 'Syllabus' },
   { key: 'announcements', label: 'Announcements' },
   { key: 'events', label: 'Events' },
+  { key: 'teachers', label: 'Teachers' },
+  { key: 'cohort', label: 'Cohort updates' },
+  { key: 'reports', label: 'Behaviour reports' },
+  { key: 'admin', label: 'Coordinator tools' },
   { key: 'profile', label: 'My profile' },
 ]
 
@@ -210,6 +327,38 @@ function NavIcon({ tab }: { tab: TabKey }) {
       <svg {...common}>
         <rect height="17" rx="2.5" width="18" x="3" y="4.5" />
         <path d="M7.5 2.5v4M16.5 2.5v4M3 9.5h18M7 13h3M7 16h6" />
+      </svg>
+    )
+  }
+  if (tab === 'teachers') {
+    return (
+      <svg {...common}>
+        <circle cx="9" cy="8" r="3" />
+        <path d="M3.5 20a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.8M17 15a5 5 0 0 1 3.5 4.8" />
+      </svg>
+    )
+  }
+  if (tab === 'cohort') {
+    return (
+      <svg {...common}>
+        <rect height="17" rx="2.5" width="18" x="3" y="4.5" />
+        <path d="M7.5 2.5v4M16.5 2.5v4M3 9.5h18M8 13h8M8 16h5" />
+      </svg>
+    )
+  }
+  if (tab === 'reports') {
+    return (
+      <svg {...common}>
+        <path d="M12 3 3.5 7v5.5c0 4.1 3.5 7.3 8.5 8.5 5-1.2 8.5-4.4 8.5-8.5V7z" />
+        <path d="M12 8v4M12 16h.01" />
+      </svg>
+    )
+  }
+  if (tab === 'admin') {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="3" />
+        <path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.9Z" />
       </svg>
     )
   }
@@ -295,7 +444,8 @@ function PrivateAttachment({ client, path, kind }: PrivateAttachmentProps) {
 
   return url ? (
     <a className="attachment-file-link" href={url} rel="noreferrer" target="_blank">
-      View attached PDF <span aria-hidden="true">↗</span>
+      {kind === 'evidence' ? 'View report evidence' : 'View attached PDF'}{' '}
+      <span aria-hidden="true">↗</span>
     </a>
   ) : (
     <p className={error ? 'attachment-error' : 'attachment-loading'}>
@@ -311,14 +461,23 @@ function Dashboard({ client, user }: DashboardProps) {
   const [syllabus, setSyllabus] = useState<SyllabusEntry[]>([])
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [events, setEvents] = useState<CampusEvent[]>([])
+  const [teacherProfiles, setTeacherProfiles] = useState<TeacherDirectoryEntry[]>([])
   const [upcomingEvents, setUpcomingEvents] = useState<CampusEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [profileForm, setProfileForm] = useState({
+  const [showProfilePrompt, setShowProfilePrompt] = useState(false)
+  const [isSuspended, setIsSuspended] = useState(false)
+  const [profileForm, setProfileForm] = useState<ProfileForm>({
     full_name: '',
     department: '',
     semester: '',
+    admission_year: '',
+    skills: '',
+    interests: '',
+    github_url: '',
+    linkedin_url: '',
+    title: '',
     bio: '',
   })
   const [draft, setDraft] = useState<ContentDraft>(emptyDraft)
@@ -335,13 +494,22 @@ function Dashboard({ client, user }: DashboardProps) {
         syllabusResult,
         announcementsResult,
         eventsResult,
+        teacherProfilesResult,
       ] = await Promise.all([
         client.from('profiles').select('*').eq('id', user.id).maybeSingle(),
         client.from('user_roles').select('role').eq('user_id', user.id).maybeSingle(),
         client.from('syllabus_entries').select('*').order('semester').order('subject_code'),
         client.from('announcements').select('*').order('published_at', { ascending: false }),
         client.from('events').select('*').order('starts_at'),
+        client.rpc('list_teacher_directory'),
       ])
+
+      if (profileResult.data?.is_suspended) {
+        setProfile(profileResult.data)
+        setIsSuspended(true)
+        setRole(roleResult.data?.role ?? 'student')
+        return
+      }
 
       const errors = [
         profileResult.error,
@@ -349,6 +517,7 @@ function Dashboard({ client, user }: DashboardProps) {
         syllabusResult.error,
         announcementsResult.error,
         eventsResult.error,
+        teacherProfilesResult.error,
       ].filter((error) => error !== null)
 
       if (errors.length > 0) {
@@ -373,12 +542,24 @@ function Dashboard({ client, user }: DashboardProps) {
       }
 
       setProfile(profileResult.data)
+      setIsSuspended(profileResult.data.is_suspended)
       setProfileForm({
         full_name: profileResult.data.full_name,
         department: profileResult.data.department ?? '',
         semester: profileResult.data.semester?.toString() ?? '',
+        admission_year: profileResult.data.admission_year?.toString() ?? '',
+        skills: profileResult.data.skills.join(', '),
+        interests: profileResult.data.interests.join(', '),
+        github_url: profileResult.data.github_url ?? '',
+        linkedin_url: profileResult.data.linkedin_url ?? '',
+        title: profileResult.data.title ?? '',
         bio: profileResult.data.bio,
       })
+      setShowProfilePrompt(
+        !profileResult.data.profile_completed &&
+          profileResult.data.onboarding_dismissed_at === null,
+      )
+      if (profileResult.data.is_suspended) return
       if (roleResult.data) {
         setRole(roleResult.data.role)
       } else {
@@ -391,6 +572,7 @@ function Dashboard({ client, user }: DashboardProps) {
       setSyllabus(syllabusResult.data)
       setAnnouncements(announcementsResult.data)
       setEvents(eventsResult.data)
+      setTeacherProfiles(teacherProfilesResult.data ?? [])
       setUpcomingEvents(
         eventsResult.data.filter(
           (item) => new Date(item.starts_at).getTime() >= new Date(eventCutoff).getTime(),
@@ -431,13 +613,52 @@ function Dashboard({ client, user }: DashboardProps) {
     setSaving(true)
     setNotice(null)
 
-    const semesterValue = profileForm.semester.trim()
-    const semester = semesterValue ? Number(semesterValue) : null
+    if (!profileForm.full_name.trim() || !profileForm.department.trim()) {
+      setNotice({ kind: 'error', text: 'Full name and department are required.' })
+      setSaving(false)
+      return
+    }
+
+    const admissionYearValue = profileForm.admission_year.trim()
+    const admissionYear = admissionYearValue ? Number(admissionYearValue) : null
     if (
-      semester !== null &&
-      (!Number.isInteger(semester) || semester < 1 || semester > 12)
+      admissionYear !== null &&
+      (!Number.isInteger(admissionYear) || admissionYear < 1950 || admissionYear > currentYear)
     ) {
-      setNotice({ kind: 'error', text: 'Semester must be a whole number from 1 to 12.' })
+      setNotice({ kind: 'error', text: 'Admission year must be a valid past or current year.' })
+      setSaving(false)
+      return
+    }
+
+    const profileUrls = [
+      { label: 'GitHub', value: profileForm.github_url.trim(), host: 'github.com' },
+      { label: 'LinkedIn', value: profileForm.linkedin_url.trim(), host: 'linkedin.com' },
+    ]
+    for (const profileUrl of profileUrls) {
+      if (!profileUrl.value) continue
+      try {
+        const url = new URL(profileUrl.value)
+        const validHost =
+          profileUrl.host === 'github.com'
+            ? url.hostname === 'github.com' || url.hostname === 'www.github.com'
+            : url.hostname === 'linkedin.com' || url.hostname === 'www.linkedin.com'
+        if (url.protocol !== 'https:' || !validHost) {
+          throw new Error()
+        }
+      } catch {
+        setNotice({
+          kind: 'error',
+          text: `Enter a valid HTTPS ${profileUrl.label} profile link.`,
+        })
+        setSaving(false)
+        return
+      }
+    }
+
+    const skillList = profileForm.skills.split(',').map((item) => item.trim()).filter(Boolean)
+    const interestList = profileForm.interests.split(',').map((item) => item.trim()).filter(Boolean)
+    if (skillList.length > 30 || interestList.length > 30) {
+      setNotice({ kind: 'error', text: 'Enter no more than 30 skills or 30 interests.' })
       setSaving(false)
       return
     }
@@ -447,9 +668,15 @@ function Dashboard({ client, user }: DashboardProps) {
         .from('profiles')
         .update({
           full_name: profileForm.full_name.trim(),
-          department: profileForm.department.trim() || null,
-          semester,
+          department: profileForm.department.trim(),
+          admission_year: admissionYear,
+          skills: skillList,
+          interests: interestList,
+          github_url: profileForm.github_url.trim() || null,
+          linkedin_url: profileForm.linkedin_url.trim() || null,
+          title: profileForm.title.trim() || null,
           bio: profileForm.bio.trim(),
+          profile_completed: true,
         })
         .eq('id', user.id)
         .select()
@@ -459,12 +686,40 @@ function Dashboard({ client, user }: DashboardProps) {
         setNotice({ kind: 'error', text: error.message })
       } else {
         setProfile(data)
+        setIsSuspended(data.is_suspended)
+        setShowProfilePrompt(false)
         setNotice({ kind: 'success', text: 'Profile saved.' })
       }
     } catch (requestError) {
       setNotice({
         kind: 'error',
         text: requestError instanceof Error ? requestError.message : 'Could not save your profile.',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleProfileLater() {
+    setSaving(true)
+    setNotice(null)
+    try {
+      const dismissedAt = new Date().toISOString()
+      const { data, error } = await client
+        .from('profiles')
+        .update({ onboarding_dismissed_at: dismissedAt })
+        .eq('id', user.id)
+        .select()
+        .single()
+
+      if (error) throw error
+      setProfile(data)
+      setShowProfilePrompt(false)
+      setNotice({ kind: 'success', text: 'No problem. You can complete your profile any time from My profile.' })
+    } catch (requestError) {
+      setNotice({
+        kind: 'error',
+        text: requestError instanceof Error ? requestError.message : 'Could not save your choice.',
       })
     } finally {
       setSaving(false)
@@ -746,7 +1001,15 @@ function Dashboard({ client, user }: DashboardProps) {
         </a>
         <p className="sidebar-label">CAMPUS</p>
         <nav className="main-nav" aria-label="Main navigation">
-          {navigation.map((item) => (
+          {navigation
+            .filter((item) =>
+              item.key === 'cohort' || item.key === 'reports'
+                ? canManageCohorts(role)
+                : item.key === 'admin'
+                  ? canManageCoordinatorTools(role)
+                  : true,
+            )
+            .map((item) => (
             <button
               aria-current={activeTab === item.key ? 'page' : undefined}
               className={`nav-item${activeTab === item.key ? ' nav-item-active' : ''}`}
@@ -767,7 +1030,7 @@ function Dashboard({ client, user }: DashboardProps) {
             <span className="avatar">{profile?.full_name.slice(0, 1).toUpperCase() ?? 'S'}</span>
             <span className="account-copy">
               <strong>{profile?.full_name ?? user.email}</strong>
-              <small>{role === 'coordinator' ? 'Coordinator' : 'Student'}</small>
+              <small>{roleLabel(role)}</small>
             </span>
           </div>
           <button className="sign-out-button" onClick={handleSignOut} type="button">
@@ -782,8 +1045,8 @@ function Dashboard({ client, user }: DashboardProps) {
             <p className="eyebrow">Student Partner · Academic hub</p>
             <h1>{pageTitle}</h1>
           </div>
-          <span className={`role-chip${role === 'coordinator' ? ' role-chip-coordinator' : ''}`}>
-            {role === 'coordinator' ? 'Coordinator access' : 'Student access'}
+          <span className={`role-chip${role !== 'student' ? ' role-chip-coordinator' : ''}`}>
+            {roleLabel(role)} access
           </span>
         </header>
 
@@ -809,7 +1072,16 @@ function Dashboard({ client, user }: DashboardProps) {
             </div>
           )}
 
-          {loading ? (
+          {isSuspended ? (
+            <section className="panel suspended-panel">
+              <p className="eyebrow">Account access</p>
+              <h2>This account is temporarily suspended</h2>
+              <p>Contact a main student coordinator if you believe this is a mistake.</p>
+              <button className="button button-secondary" onClick={handleSignOut} type="button">
+                Sign out
+              </button>
+            </section>
+          ) : loading ? (
             <p className="empty-state">Loading your campus information…</p>
           ) : !loadError && activeTab === 'overview' ? (
             <Overview
@@ -822,17 +1094,27 @@ function Dashboard({ client, user }: DashboardProps) {
             />
           ) : !loadError && activeTab === 'profile' ? (
             <ProfilePage
+              admissionNumber={profile?.admission_number ?? ''}
               email={user.email ?? ''}
               form={profileForm}
+              role={role}
               saving={saving}
               setForm={setProfileForm}
               onSubmit={handleProfileSave}
             />
+          ) : !loadError && activeTab === 'teachers' ? (
+            <TeacherDirectory teachers={teacherProfiles} />
+          ) : !loadError && activeTab === 'cohort' && canManageCohorts(role) ? (
+            <CohortUpdatesPage client={client} />
+          ) : !loadError && activeTab === 'reports' && canManageCohorts(role) ? (
+            <BehaviorReportsPage client={client} userId={user.id} role={role} />
+          ) : !loadError && activeTab === 'admin' && canManageCoordinatorTools(role) ? (
+            <CoordinatorToolsPage client={client} currentUserId={user.id} />
           ) : !loadError && isContentTab(activeTab) ? (
             <ContentPage
               activeTab={activeTab}
               announcements={announcements}
-              canManage={role === 'coordinator'}
+              canManage={canManageAcademicContent(role)}
               client={client}
               draft={draft}
               editingId={editingId}
@@ -856,6 +1138,45 @@ function Dashboard({ client, user }: DashboardProps) {
               onSubmit={handleContentSave}
             />
           ) : null}
+          {showProfilePrompt && !loading && !isSuspended && (
+            <div className="profile-prompt-backdrop">
+              <section
+                aria-labelledby="profile-prompt-title"
+                aria-modal="true"
+                className="profile-prompt panel"
+                role="dialog"
+              >
+                <span aria-hidden="true" className="profile-prompt-icon">✦</span>
+                <p className="eyebrow">A quick first step</p>
+                <h2 id="profile-prompt-title">Complete your profile</h2>
+                <p>
+                  Add your full name and department so your campus space is ready.
+                  You can fill in the rest of your profile later.
+                </p>
+                {notice?.kind === 'error' && (
+                  <p className="notice notice-error" role="alert">{notice.text}</p>
+                )}
+                <button
+                  className="button button-primary button-wide"
+                  onClick={() => {
+                    setShowProfilePrompt(false)
+                    setActiveTab('profile')
+                  }}
+                  type="button"
+                >
+                  Complete profile
+                </button>
+                <button
+                  className="text-button profile-prompt-later"
+                  disabled={saving}
+                  onClick={() => void handleProfileLater()}
+                  type="button"
+                >
+                  {saving ? 'Saving…' : 'I’ll do this later'}
+                </button>
+              </section>
+            </div>
+          )}
         </div>
       </main>
     </div>
@@ -1072,21 +1393,1123 @@ function Overview({
   )
 }
 
+type AccountAuditEntry = {
+  id: string
+  target_user_id: string
+  target_email: string
+  action: string
+  performed_by: string | null
+  details: unknown
+  created_at: string
+}
+
+function CoordinatorToolsPage({
+  client,
+  currentUserId,
+}: {
+  client: AppSupabaseClient
+  currentUserId: string
+}) {
+  const [accounts, setAccounts] = useState<AdminAccount[]>([])
+  const [audit, setAudit] = useState<AccountAuditEntry[]>([])
+  const [importRows, setImportRows] = useState<StudentImportRow[]>([])
+  const [importResults, setImportResults] = useState<StudentImportResult[]>([])
+  const [batchPassword, setBatchPassword] = useState('')
+  const [batchPasswordVisible, setBatchPasswordVisible] = useState(false)
+  const [batchId, setBatchId] = useState<string | null>(null)
+  const [spreadsheetName, setSpreadsheetName] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [workingId, setWorkingId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const loadAdminData = useCallback(async () => {
+    try {
+      const [accountsResult, auditResult] = await Promise.all([
+        client.rpc('list_admin_accounts'),
+        client.from('account_action_audit').select('*').order('created_at', { ascending: false }).limit(25),
+      ])
+      if (accountsResult.error || auditResult.error) {
+        setError(
+          [accountsResult.error?.message, auditResult.error?.message]
+            .filter(Boolean)
+            .join(' · '),
+        )
+      } else {
+        setAccounts(accountsResult.data ?? [])
+        setAudit(auditResult.data ?? [])
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load coordinator tools.')
+    } finally {
+      setLoading(false)
+    }
+  }, [client])
+
+  useEffect(() => {
+    // Load protected coordinator account data when the admin tools open.
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadAdminData()
+  }, [loadAdminData])
+
+  async function toggleSuspension(account: AdminAccount) {
+    const suspend = !account.is_suspended
+    const action = suspend ? 'suspend' : 'reactivate'
+    if (!window.confirm(`${suspend ? 'Temporarily suspend' : 'Reactivate'} ${account.full_name} (${account.email})?`)) {
+      return
+    }
+    setWorkingId(account.user_id)
+    setError('')
+    setNotice('')
+    try {
+      const { error: actionError } = await client.rpc('set_account_suspension', {
+        p_target_user_id: account.user_id,
+        p_suspend: suspend,
+      })
+      if (actionError) {
+        setError(actionError.message)
+      } else {
+        setNotice(`Account ${action === 'suspend' ? 'suspended' : 'reactivated'}.`)
+        await loadAdminData()
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not change account status.')
+    } finally {
+      setWorkingId('')
+    }
+  }
+
+  async function deleteAccount(account: AdminAccount) {
+    const confirmed = window.confirm(
+      `Permanently delete ${account.full_name} (${account.email})? This cannot be undone. Their reports and published academic records will be retained; authored content will be attributed to your coordinator account.`,
+    )
+    if (!confirmed) return
+
+    setWorkingId(account.user_id)
+    setError('')
+    setNotice('')
+    try {
+      const { data, error: functionError } = await client.functions.invoke('delete-user', {
+        body: { userId: account.user_id },
+      })
+      if (functionError) {
+        setError(await getFunctionErrorMessage(functionError, 'Could not delete the account.'))
+      } else if (data?.error) {
+        setError(data.error)
+      } else {
+        setNotice(data?.message ?? 'Account permanently deleted.')
+        await loadAdminData()
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not delete the account.')
+    } finally {
+      setWorkingId('')
+    }
+  }
+
+  async function selectImportFile(file: File | null) {
+    setError('')
+    setNotice('')
+    setImportRows([])
+    setImportResults([])
+    setBatchPassword('')
+    setBatchId(null)
+    setSpreadsheetName('')
+    if (!file) return
+
+    try {
+      const rows = await parseStudentSpreadsheet(file)
+      setImportRows(rows)
+      setSpreadsheetName(file.name)
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'Could not read the spreadsheet.',
+      )
+    }
+  }
+
+  async function importStudents(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (importRows.length === 0) {
+      setError('Choose a spreadsheet with student rows first.')
+      return
+    }
+
+    setWorkingId('student-import')
+    setError('')
+    setNotice('')
+    setImportResults([])
+    setBatchPassword('')
+    const temporaryPassword = `${crypto.randomUUID()}-G7!`
+    try {
+      const { data, error: functionError } = await client.functions.invoke<{
+        batchId: string | null
+        importedCount: number
+        results: StudentImportResult[]
+        error?: string
+      }>('import-students', {
+        body: { action: 'import', rows: importRows, password: temporaryPassword },
+      })
+      if (functionError) {
+        throw new Error(
+          await getFunctionErrorMessage(functionError, 'Could not import student accounts.'),
+        )
+      }
+      if (data?.error) throw new Error(data.error)
+
+      const results = data?.results ?? []
+      const importedCount = data?.importedCount ?? 0
+      setImportResults(results)
+      setBatchId(data?.batchId ?? null)
+      if (importedCount > 0) {
+        setBatchPassword(temporaryPassword)
+        setNotice(
+          `${importedCount} account${importedCount === 1 ? '' : 's'} imported. Students will receive an email OTP on first sign-in to set a personal password.`,
+        )
+      } else {
+        setNotice('No accounts were imported. Review the skipped rows below.')
+      }
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'Could not import student accounts.',
+      )
+    } finally {
+      setWorkingId('')
+    }
+  }
+
+  async function rollbackLatestImport() {
+    if (
+      !window.confirm(
+        'Undo the latest import? This permanently removes every account in that batch. The undo is refused if any imported student has signed in.',
+      )
+    ) {
+      return
+    }
+
+    setWorkingId('student-rollback')
+    setError('')
+    setNotice('')
+    try {
+      const { data, error: functionError } = await client.functions.invoke<{
+        message?: string
+        error?: string
+      }>('import-students', {
+        body: { action: 'rollback', batchId },
+      })
+      if (functionError) {
+        throw new Error(
+          await getFunctionErrorMessage(functionError, 'Could not roll back the latest import.'),
+        )
+      }
+      if (data?.error) throw new Error(data.error)
+      setNotice(data?.message ?? 'Latest import batch rolled back.')
+      setImportResults([])
+      setBatchPassword('')
+      setBatchId(null)
+      await loadAdminData()
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'Could not roll back the latest import.',
+      )
+    } finally {
+      setWorkingId('')
+    }
+  }
+
+  async function copyBatchPassword() {
+    try {
+      await navigator.clipboard.writeText(batchPassword)
+      setNotice('Temporary batch password copied. Share it only through a private channel.')
+    } catch (copyError) {
+      setError(
+        copyError instanceof Error
+          ? `Could not copy the password: ${copyError.message}`
+          : 'Could not copy the password.',
+      )
+    }
+  }
+
+  return (
+    <section className="content-page">
+      <div>
+        <p className="eyebrow">Main coordinator</p>
+        <h2 className="page-section-title">Coordinator tools</h2>
+        <p className="page-section-copy">
+          Suspend accounts temporarily or permanently delete them. Every action is audited.
+        </p>
+      </div>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {notice && <p className="notice notice-success" role="status">{notice}</p>}
+      <div className="panel admin-account-panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Student onboarding</p>
+            <h3>Import students</h3>
+          </div>
+        </div>
+        <p className="page-section-copy">
+          Upload a CSV or XLSX with <code>admission_number</code> and <code>email</code> columns.
+          Import up to {maxStudentImportRows} students at a time; invalid and duplicate rows are
+          skipped and reported.
+        </p>
+        <p className="form-hint">
+          Imported accounts receive one email OTP when they sign in with the temporary batch
+          password and must verify it while setting a personal password before accessing the app.
+          Admission numbers should be stored as text in Excel to preserve leading zeroes.
+        </p>
+        <form className="form-stack student-import-form" onSubmit={(event) => void importStudents(event)}>
+          <label>
+            Student spreadsheet
+            <input
+              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={(event) => void selectImportFile(event.currentTarget.files?.[0] ?? null)}
+              required={!spreadsheetName}
+              type="file"
+            />
+            <span className="field-hint">CSV or XLSX, up to 5 MB. Only the first worksheet is read.</span>
+          </label>
+          {spreadsheetName && (
+            <p className="field-hint">
+              {spreadsheetName} · {importRows.length} student row{importRows.length === 1 ? '' : 's'} parsed
+            </p>
+          )}
+          <button
+            className="button button-primary"
+            disabled={workingId !== '' || importRows.length === 0}
+            type="submit"
+          >
+            {workingId === 'student-import' ? 'Importing…' : 'Import valid rows'}
+          </button>
+        </form>
+
+        {batchPassword && (
+          <div className="student-import-password">
+            <label>
+              Temporary batch password
+              <input
+                autoComplete="off"
+                readOnly
+                type={batchPasswordVisible ? 'text' : 'password'}
+                value={batchPassword}
+              />
+            </label>
+            <div className="admin-account-actions">
+              <button
+                className="button button-secondary"
+                onClick={() => setBatchPasswordVisible((visible) => !visible)}
+                type="button"
+              >
+                {batchPasswordVisible ? 'Hide' : 'Show'}
+              </button>
+              <button className="button button-secondary" onClick={() => void copyBatchPassword()} type="button">
+                Copy
+              </button>
+            </div>
+            <p className="field-hint">
+              Shown only for this session and not stored. Send it privately, never in the spreadsheet
+              or a group email.
+            </p>
+          </div>
+        )}
+
+        {importResults.length > 0 && (
+          <div className="student-import-results">
+            <p className="eyebrow">
+              Import results · {importResults.filter((row) => row.status === 'imported').length} imported ·{' '}
+              {importResults.filter((row) => row.status === 'skipped').length} skipped
+            </p>
+            {importResults.some((row) => row.status === 'skipped') && (
+              <ul className="audit-list">
+                {importResults.filter((row) => row.status === 'skipped').map((row) => (
+                  <li key={`${row.rowNumber}-${row.admissionNumber}`}>
+                    <strong>Row {row.rowNumber} · {row.admissionNumber || row.email || 'Unknown student'}</strong>
+                    <small>{row.message}</small>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        <button
+          className="button button-secondary"
+          disabled={workingId !== ''}
+          onClick={() => void rollbackLatestImport()}
+          type="button"
+        >
+          {workingId === 'student-rollback' ? 'Checking latest batch…' : 'Undo latest import'}
+        </button>
+      </div>
+
+      <div className="panel admin-account-panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Account administration</p>
+            <h3>Accounts</h3>
+          </div>
+        </div>
+        {loading ? (
+          <p className="empty-state">Loading accounts…</p>
+        ) : accounts.length === 0 ? (
+          <p className="empty-state">No accounts are available.</p>
+        ) : (
+          <div className="admin-account-list">
+            {accounts.map((account) => (
+              <article className="admin-account" key={account.user_id}>
+                <div className="admin-account-copy">
+                  <strong>{account.full_name}</strong>
+                  <span>{account.email}</span>
+                  <small>
+                    {roleLabel(account.role)}
+                    {account.department ? ` · ${account.department}` : ''}
+                    {account.admission_year ? ` · Admission ${account.admission_year}` : ''}
+                    {account.semester ? ` · Semester ${account.semester}` : ''}
+                  </small>
+                </div>
+                <span className={`report-status report-status-${account.is_suspended ? 'dismissed' : 'resolved'}`}>
+                  {account.is_suspended ? 'Suspended' : 'Active'}
+                </span>
+                {account.user_id !== currentUserId && (
+                  <div className="admin-account-actions">
+                    <button
+                      className="button button-secondary"
+                      disabled={workingId === account.user_id}
+                      onClick={() => void toggleSuspension(account)}
+                      type="button"
+                    >
+                      {account.is_suspended ? 'Reactivate' : 'Suspend'}
+                    </button>
+                    <button
+                      className="text-button text-button-danger"
+                      disabled={workingId === account.user_id}
+                      onClick={() => void deleteAccount(account)}
+                      type="button"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Audit log</p>
+            <h3>Recent account actions</h3>
+          </div>
+        </div>
+        {audit.length === 0 ? (
+          <p className="empty-state">No account actions recorded.</p>
+        ) : (
+          <ul className="audit-list">
+            {audit.map((entry) => (
+              <li key={entry.id}>
+                <strong>{entry.action.replaceAll('_', ' ')} · {entry.target_email}</strong>
+                <span>{formatDate(entry.created_at)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function TeacherDirectory({ teachers }: { teachers: TeacherDirectoryEntry[] }) {
+  return (
+    <section className="teacher-directory">
+      <div className="panel-heading content-heading">
+        <div>
+          <p className="eyebrow">Faculty</p>
+          <h2>Teacher directory</h2>
+        </div>
+      </div>
+      {teachers.length === 0 ? (
+        <div className="panel empty-panel">
+          <h3>No teacher profiles yet</h3>
+          <p>Teacher profiles will appear here when they are added by a coordinator.</p>
+        </div>
+      ) : (
+        <div className="teacher-grid">
+          {teachers.map((teacher) => (
+            <article className="panel teacher-card" key={teacher.teacher_id}>
+              <span className="teacher-avatar" aria-hidden="true">
+                {teacher.full_name.slice(0, 1).toUpperCase()}
+              </span>
+              <h3>{teacher.full_name}</h3>
+              {teacher.title && <p className="teacher-title">{teacher.title}</p>}
+              <p className="teacher-department">{teacher.department}</p>
+              {teacher.bio && <p className="record-body preserve-lines">{teacher.bio}</p>}
+              <div className="teacher-links">
+                {teacher.github_url && (
+                  <a href={teacher.github_url} rel="noreferrer" target="_blank">GitHub</a>
+                )}
+                {teacher.linkedin_url && (
+                  <a href={teacher.linkedin_url} rel="noreferrer" target="_blank">LinkedIn</a>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+type StudentCohort = {
+  department: string
+  admission_year: number
+  student_count: number
+}
+
+type CohortStudent = {
+  student_id: string
+  full_name: string
+  current_semester: number
+  next_semester: number
+}
+
+type CohortMember = {
+  student_id: string
+  full_name: string
+  current_semester: number | null
+}
+
+function CohortUpdatesPage({ client }: { client: AppSupabaseClient }) {
+  const [cohorts, setCohorts] = useState<StudentCohort[]>([])
+  const [selectedKey, setSelectedKey] = useState('')
+  const [preview, setPreview] = useState<CohortStudent[]>([])
+  const [members, setMembers] = useState<CohortMember[]>([])
+  const [excludedIds, setExcludedIds] = useState<string[]>([])
+  const [selectedStudentId, setSelectedStudentId] = useState('')
+  const [individualSemester, setIndividualSemester] = useState('')
+  const [individualReason, setIndividualReason] = useState('')
+  const [audit, setAudit] = useState<
+    { id: string; department: string | null; admission_year: number | null; changes: unknown; reason: string; created_at: string }[]
+  >([])
+  const [loading, setLoading] = useState(true)
+  const [working, setWorking] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const selectedCohort = cohorts.find(
+    (cohort) => `${cohort.department}|${cohort.admission_year}` === selectedKey,
+  )
+
+  const loadCohortsAndAudit = useCallback(async () => {
+    try {
+      const [cohortResult, auditResult] = await Promise.all([
+        client.rpc('list_student_cohorts'),
+        client
+          .from('semester_update_audit')
+          .select('id, department, admission_year, changes, reason, created_at')
+          .order('created_at', { ascending: false })
+          .limit(10),
+      ])
+      if (cohortResult.error || auditResult.error) {
+        setError(
+          [cohortResult.error?.message, auditResult.error?.message]
+            .filter(Boolean)
+            .join(' · '),
+        )
+      } else {
+        setCohorts(cohortResult.data ?? [])
+        setAudit(auditResult.data ?? [])
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load cohort data.')
+    } finally {
+      setLoading(false)
+    }
+  }, [client])
+
+  useEffect(() => {
+    // Load cohort and audit data from Supabase when this page opens.
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadCohortsAndAudit()
+  }, [loadCohortsAndAudit])
+
+  async function loadPreview() {
+    if (!selectedCohort) return
+    setWorking(true)
+    setError('')
+    setNotice('')
+    try {
+      const [previewResult, membersResult] = await Promise.all([
+        client.rpc('preview_cohort_semester_update', {
+          p_department: selectedCohort.department,
+          p_admission_year: selectedCohort.admission_year,
+        }),
+        client.rpc('list_cohort_students', {
+          p_department: selectedCohort.department,
+          p_admission_year: selectedCohort.admission_year,
+        }),
+      ])
+      if (previewResult.error || membersResult.error) {
+        setError([previewResult.error?.message, membersResult.error?.message].filter(Boolean).join(' · '))
+        setPreview([])
+        setMembers([])
+        setExcludedIds([])
+      } else {
+        setPreview(previewResult.data ?? [])
+        setMembers(membersResult.data ?? [])
+        setExcludedIds([])
+        if (previewResult.data?.length === 0) {
+          setNotice('No students in this cohort are eligible to advance a semester.')
+        }
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load the cohort preview.')
+      setPreview([])
+      setMembers([])
+      setExcludedIds([])
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  async function applyUpdate() {
+    if (!selectedCohort) return
+    const includedCount = preview.length - excludedIds.length
+    if (includedCount < 1) {
+      setError('Keep at least one student selected for the semester update.')
+      return
+    }
+    if (!window.confirm(`Advance ${includedCount} student${includedCount === 1 ? '' : 's'} to the next semester?`)) {
+      return
+    }
+
+    setWorking(true)
+    setError('')
+    setNotice('')
+    try {
+      const { error: updateError } = await client.rpc('apply_cohort_semester_update', {
+        p_department: selectedCohort.department,
+        p_admission_year: selectedCohort.admission_year,
+        p_excluded_student_ids: excludedIds,
+      })
+      if (updateError) {
+        setError(updateError.message)
+      } else {
+        setNotice(`Semester update applied to ${includedCount} student${includedCount === 1 ? '' : 's'}.`)
+        setPreview([])
+        await loadCohortsAndAudit()
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not apply the semester update.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  async function applyIndividualUpdate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const newSemester = Number(individualSemester)
+    if (!selectedStudentId || !Number.isInteger(newSemester) || newSemester < 1 || newSemester > 12) {
+      setError('Choose a student and a valid target semester.')
+      return
+    }
+    if (individualReason.trim().length < 3) {
+      setError('Provide a reason of at least 3 characters.')
+      return
+    }
+
+    setWorking(true)
+    setError('')
+    setNotice('')
+    try {
+      const { error: updateError } = await client.rpc('set_individual_student_semester', {
+        p_student_id: selectedStudentId,
+        p_new_semester: newSemester,
+        p_reason: individualReason.trim(),
+      })
+      if (updateError) {
+        setError(updateError.message)
+      } else {
+        setIndividualReason('')
+        setIndividualSemester('')
+        setSelectedStudentId('')
+        await loadPreview()
+        await loadCohortsAndAudit()
+        setNotice('Individual semester correction saved and audited.')
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save the individual correction.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  return (
+    <section className="content-page">
+      <div>
+        <p className="eyebrow">Coordinator tools</p>
+        <h2 className="page-section-title">Advance a student cohort</h2>
+        <p className="page-section-copy">
+          Select a department and admission year, review the students, and exclude anyone who should not advance.
+        </p>
+      </div>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {notice && <p className="notice notice-success" role="status">{notice}</p>}
+      <div className="panel cohort-selector">
+        <label>
+          Department and admission year
+          <select
+            disabled={loading || cohorts.length === 0}
+            onChange={(event) => {
+              setSelectedKey(event.target.value)
+              setPreview([])
+              setMembers([])
+              setExcludedIds([])
+              setError('')
+              setNotice('')
+            }}
+            value={selectedKey}
+          >
+            <option value="">Choose a cohort</option>
+            {cohorts.map((cohort) => {
+              const key = `${cohort.department}|${cohort.admission_year}`
+              return (
+                <option key={key} value={key}>
+                  {cohort.department} · Admission {cohort.admission_year} ({cohort.student_count})
+                </option>
+              )
+            })}
+          </select>
+        </label>
+        <button
+          className="button button-primary"
+          disabled={!selectedCohort || working || loading}
+          onClick={() => void loadPreview()}
+          type="button"
+        >
+          {working ? 'Loading…' : 'Preview students'}
+        </button>
+        {cohorts.length === 0 && !loading && (
+          <p className="field-hint">
+            Cohorts appear after student profiles include both a department and admission year.
+          </p>
+        )}
+      </div>
+
+      {preview.length > 0 && (
+        <div className="panel cohort-preview">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Review before applying</p>
+              <h3>{preview.length} eligible students</h3>
+            </div>
+            <button
+              className="button button-primary"
+              disabled={working || preview.length === excludedIds.length}
+              onClick={() => void applyUpdate()}
+              type="button"
+            >
+              Advance selected
+            </button>
+          </div>
+          <p className="field-hint">Uncheck anyone who should remain in their current semester.</p>
+          <div className="cohort-list">
+            {preview.map((student) => (
+              <label className="cohort-student" key={student.student_id}>
+                <input
+                  checked={!excludedIds.includes(student.student_id)}
+                  onChange={(event) =>
+                    setExcludedIds((current) =>
+                      event.target.checked
+                        ? current.filter((id) => id !== student.student_id)
+                        : [...current, student.student_id],
+                    )
+                  }
+                  type="checkbox"
+                />
+                <span>
+                  <strong>{student.full_name}</strong>
+                  <small>Semester {student.current_semester} → {student.next_semester}</small>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {selectedCohort && members.length > 0 && (
+        <form className="panel individual-semester-form" onSubmit={applyIndividualUpdate}>
+          <div>
+            <p className="eyebrow">One student</p>
+            <h3>Individual semester correction</h3>
+          </div>
+          <label>
+            Student
+            <select
+              onChange={(event) => setSelectedStudentId(event.target.value)}
+              required
+              value={selectedStudentId}
+            >
+              <option value="">Choose a student</option>
+              {members.map((student) => (
+                <option key={student.student_id} value={student.student_id}>
+                  {student.full_name} · {student.current_semester ? `Semester ${student.current_semester}` : 'Semester not set'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            New semester
+            <select
+              onChange={(event) => setIndividualSemester(event.target.value)}
+              required
+              value={individualSemester}
+            >
+              <option value="">Choose semester</option>
+              {Array.from({ length: 12 }, (_, index) => index + 1).map((semester) => (
+                <option key={semester} value={semester}>Semester {semester}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field-full">
+            Reason (recorded in audit history)
+            <input
+              maxLength={500}
+              minLength={3}
+              onChange={(event) => setIndividualReason(event.target.value)}
+              required
+              value={individualReason}
+            />
+          </label>
+          <button className="button button-secondary" disabled={working} type="submit">
+            Save individual correction
+          </button>
+        </form>
+      )}
+
+      <div className="panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Change history</p>
+            <h3>Recent semester updates</h3>
+          </div>
+        </div>
+        {audit.length === 0 ? (
+          <p className="empty-state">No cohort updates have been recorded.</p>
+        ) : (
+          <ul className="audit-list">
+            {audit.map((entry) => (
+              <li key={entry.id}>
+                <strong>{entry.department} · Admission {entry.admission_year}</strong>
+                <span>
+                  {Array.isArray(entry.changes) ? entry.changes.length : 0} students · {formatDate(entry.created_at)}
+                </span>
+                <small>{entry.reason}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  )
+}
+
+type ReportDraft = {
+  status: BehaviorReport['status']
+  resolution_notes: string
+}
+
+function BehaviorReportsPage({
+  client,
+  userId,
+  role,
+}: {
+  client: AppSupabaseClient
+  userId: string
+  role: AppRole
+}) {
+  const [reports, setReports] = useState<BehaviorReport[]>([])
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReportDraft>>({})
+  const [description, setDescription] = useState('')
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null)
+  const evidenceInputRef = useRef<HTMLInputElement>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const isMainCoordinator = role === 'main_coordinator'
+
+  const loadReports = useCallback(async () => {
+    try {
+      const { data, error: reportsError } = await client
+        .from('behavior_reports')
+        .select('*')
+        .order('created_at', { ascending: false })
+      if (reportsError) {
+        setError(reportsError.message)
+      } else {
+        setReports(data ?? [])
+        setReviewDrafts(
+          Object.fromEntries(
+            (data ?? []).map((report) => [
+              report.id,
+              { status: report.status, resolution_notes: report.resolution_notes },
+            ]),
+          ),
+        )
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load behavior reports.')
+    } finally {
+      setLoading(false)
+    }
+  }, [client])
+
+  useEffect(() => {
+    // Load confidential reports from Supabase when this page opens.
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadReports()
+  }, [loadReports])
+
+  async function submitReport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setNotice('')
+    let uploadedPath: string | null = null
+    try {
+      if (evidenceFile) {
+        uploadedPath = await uploadAttachment(client, 'reports', userId, evidenceFile)
+      }
+      const { error: insertError } = await client.from('behavior_reports').insert({
+        submitted_by: userId,
+        description: description.trim(),
+        evidence_path: uploadedPath,
+      })
+      if (insertError) throw insertError
+      uploadedPath = null
+      setDescription('')
+      setEvidenceFile(null)
+      if (evidenceInputRef.current) evidenceInputRef.current.value = ''
+      setNotice('Your confidential report was submitted to the main coordinators.')
+      await loadReports()
+    } catch (requestError) {
+      const cleanupError = uploadedPath
+        ? await removeAttachments(client, [uploadedPath])
+        : null
+      setError(
+        [
+          requestError instanceof Error ? requestError.message : 'Could not submit the report.',
+          cleanupError ? `Evidence cleanup failed: ${cleanupError}` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function chooseEvidence(input: HTMLInputElement) {
+    const file = input.files?.[0] ?? null
+    if (file) {
+      const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
+      if (!allowedTypes.includes(file.type) || file.size > maxPdfSize) {
+        input.value = ''
+        setEvidenceFile(null)
+        setError('Evidence must be a PDF, JPG, PNG, or WebP file no larger than 10 MB.')
+        return
+      }
+    }
+    setError('')
+    setEvidenceFile(file)
+  }
+
+  async function saveReview(reportId: string) {
+    const draft = reviewDrafts[reportId]
+    if (!draft) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const { error: updateError } = await client
+        .from('behavior_reports')
+        .update({
+          status: draft.status,
+          resolution_notes: draft.resolution_notes.trim(),
+          reviewed_by: userId,
+          reviewed_at: new Date().toISOString(),
+        })
+        .eq('id', reportId)
+      if (updateError) {
+        setError(updateError.message)
+      } else {
+        setNotice('Report review saved.')
+        await loadReports()
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save report review.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="content-page">
+      <div>
+        <p className="eyebrow">Coordinator tools</p>
+        <h2 className="page-section-title">Confidential behaviour reports</h2>
+        <p className="page-section-copy">
+          Reports are visible only to the person who submitted them and main coordinators.
+        </p>
+      </div>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {notice && <p className="notice notice-success" role="status">{notice}</p>}
+      <form className="panel report-form" onSubmit={submitReport}>
+        <label>
+          Report details
+          <textarea
+            maxLength={10000}
+            minLength={1}
+            onChange={(event) => setDescription(event.target.value)}
+            required
+            rows={5}
+            value={description}
+          />
+        </label>
+        <label>
+          Evidence (optional)
+          <input
+            accept="application/pdf,image/jpeg,image/png,image/webp"
+            onChange={(event) => chooseEvidence(event.currentTarget)}
+            ref={evidenceInputRef}
+            type="file"
+          />
+          <span className="field-hint">PDF, JPG, PNG, or WebP; up to 10 MB. Stored privately.</span>
+        </label>
+        {evidenceFile && <p className="field-hint">Selected: {evidenceFile.name}</p>}
+        <button className="button button-primary" disabled={saving} type="submit">
+          {saving ? 'Submitting…' : 'Submit confidential report'}
+        </button>
+      </form>
+
+      <div className="report-list">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">{isMainCoordinator ? 'Coordinator review' : 'Your submissions'}</p>
+            <h3>{isMainCoordinator ? 'All reports' : 'Report history'}</h3>
+          </div>
+        </div>
+        {loading ? (
+          <p className="empty-state">Loading reports…</p>
+        ) : reports.length === 0 ? (
+          <div className="panel empty-panel">
+            <h3>No reports yet</h3>
+            <p>Submitted reports will appear here with their review status.</p>
+          </div>
+        ) : (
+          reports.map((report) => {
+            const draft = reviewDrafts[report.id] ?? {
+              status: report.status,
+              resolution_notes: report.resolution_notes,
+            }
+            return (
+              <article className="panel report-card" key={report.id}>
+                <div className="record-meta">
+                  <span className={`report-status report-status-${report.status}`}>
+                    {report.status}
+                  </span>
+                  <span className="record-date">{formatDate(report.created_at)}</span>
+                </div>
+                <p className="record-body preserve-lines">{report.description}</p>
+                {report.evidence_path && (
+                  <PrivateAttachment client={client} kind="evidence" path={report.evidence_path} />
+                )}
+                {isMainCoordinator && (
+                  <div className="report-review">
+                    <label>
+                      Review status
+                      <select
+                        onChange={(event) =>
+                          setReviewDrafts((current) => ({
+                            ...current,
+                            [report.id]: {
+                              ...draft,
+                              status: event.target.value as BehaviorReport['status'],
+                            },
+                          }))
+                        }
+                        value={draft.status}
+                      >
+                        <option value="new">New</option>
+                        <option value="reviewing">Reviewing</option>
+                        <option value="resolved">Resolved</option>
+                        <option value="dismissed">Dismissed</option>
+                      </select>
+                    </label>
+                    <label>
+                      Decision notes (optional)
+                      <textarea
+                        maxLength={5000}
+                        onChange={(event) =>
+                          setReviewDrafts((current) => ({
+                            ...current,
+                            [report.id]: {
+                              ...draft,
+                              resolution_notes: event.target.value,
+                            },
+                          }))
+                        }
+                        rows={3}
+                        value={draft.resolution_notes}
+                      />
+                    </label>
+                    <button
+                      className="button button-secondary"
+                      disabled={saving}
+                      onClick={() => void saveReview(report.id)}
+                      type="button"
+                    >
+                      Save review
+                    </button>
+                  </div>
+                )}
+                {!isMainCoordinator && report.resolution_notes && (
+                  <p className="report-resolution">
+                    Coordinator response: {report.resolution_notes}
+                  </p>
+                )}
+              </article>
+            )
+          })
+        )}
+      </div>
+    </section>
+  )
+}
+
 type ProfilePageProps = {
+  admissionNumber: string
   email: string
-  form: { full_name: string; department: string; semester: string; bio: string }
+  form: ProfileForm
+  role: AppRole
   saving: boolean
-  setForm: (form: ProfilePageProps['form']) => void
+  setForm: (form: ProfileForm) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }
 
-function ProfilePage({ email, form, saving, setForm, onSubmit }: ProfilePageProps) {
+function ProfilePage({ admissionNumber, email, form, role, saving, setForm, onSubmit }: ProfilePageProps) {
   return (
     <section className="panel profile-panel">
       <div className="panel-heading">
         <div>
           <p className="eyebrow">Your information</p>
-          <h2>Student profile</h2>
+          <h2>{role === 'teacher' ? 'Teacher profile' : 'Student profile'}</h2>
         </div>
       </div>
       <form className="form-grid" onSubmit={onSubmit}>
@@ -1104,25 +2527,97 @@ function ProfilePage({ email, form, saving, setForm, onSubmit }: ProfilePageProp
           <input disabled value={email} />
           <span className="field-hint">Email is managed by your sign-in account.</span>
         </label>
+        {admissionNumber && (
+          <label>
+            Admission number
+            <input disabled value={admissionNumber} />
+            <span className="field-hint">Used as your username when signing in.</span>
+          </label>
+        )}
         <label>
           Department
           <input
             maxLength={120}
             onChange={(event) => setForm({ ...form, department: event.target.value })}
             placeholder="For example, Computer Science"
+            required
             value={form.department}
           />
         </label>
-        <label>
-          Current semester
-          <input
-            max={12}
-            min={1}
-            onChange={(event) => setForm({ ...form, semester: event.target.value })}
-            type="number"
-            value={form.semester}
-          />
-        </label>
+        {role === 'teacher' ? (
+          <label>
+            Title
+            <input
+              maxLength={100}
+              onChange={(event) => setForm({ ...form, title: event.target.value })}
+              placeholder="For example, Head of Department"
+              value={form.title}
+            />
+          </label>
+        ) : (
+          <>
+            <label>
+              Current semester
+              <input
+                disabled
+                type="text"
+                value={form.semester}
+              />
+              <span className="field-hint">Semester updates are managed by a student coordinator.</span>
+            </label>
+            <label>
+              Admission year
+              <input
+                max={currentYear}
+                min={1950}
+                onChange={(event) => setForm({ ...form, admission_year: event.target.value })}
+                placeholder="For example, 2024"
+                type="number"
+                value={form.admission_year}
+              />
+            </label>
+            <label>
+              Skills
+              <input
+                maxLength={500}
+                onChange={(event) => setForm({ ...form, skills: event.target.value })}
+                placeholder="Separate with commas"
+                value={form.skills}
+              />
+            </label>
+            <label>
+              Interests
+              <input
+                maxLength={500}
+                onChange={(event) => setForm({ ...form, interests: event.target.value })}
+                placeholder="Separate with commas"
+                value={form.interests}
+              />
+            </label>
+            <label>
+              GitHub profile (optional)
+              <input
+                autoComplete="url"
+                maxLength={300}
+                onChange={(event) => setForm({ ...form, github_url: event.target.value })}
+                placeholder="https://github.com/username"
+                type="url"
+                value={form.github_url}
+              />
+            </label>
+            <label>
+              LinkedIn profile (optional)
+              <input
+                autoComplete="url"
+                maxLength={300}
+                onChange={(event) => setForm({ ...form, linkedin_url: event.target.value })}
+                placeholder="https://www.linkedin.com/in/username"
+                type="url"
+                value={form.linkedin_url}
+              />
+            </label>
+          </>
+        )}
         <label className="field-full">
           About me
           <textarea

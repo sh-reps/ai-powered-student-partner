@@ -56,28 +56,63 @@ docs are at `http://127.0.0.1:8000/docs`.
 1. In Supabase Project Settings, copy the project URL and publishable key into
    `frontend/.env.local` using `frontend/.env.example` as the template. Restart
    Vite after changing the file. Do not use the service-role key in the frontend.
-2. In the Supabase SQL Editor, run the files in `supabase/migrations` in
-   filename order. New accounts receive a student profile and role
+2. In the Supabase SQL Editor, run each file in `supabase/migrations` separately
+   and in filename order. New accounts receive a student profile and role
    automatically; the later migration also configures private attachment
    storage for syllabus PDFs and announcement posters.
-3. Add `http://localhost:5173` to the Supabase Auth redirect URL allowlist for
-   local email confirmation.
-4. To grant coordinator access, find the account UUID under Authentication >
-   Users and run this as a project administrator in the SQL Editor:
+3. Add `http://localhost:5173` to the Supabase Auth redirect URL allowlist.
+   The same URL is used for email confirmation and password recovery links.
+4. To assign a staff role, find the account UUID under Authentication > Users
+   and run the appropriate statement as a project administrator in the SQL
+   Editor:
 
    ```sql
    update public.user_roles
-   set role = 'coordinator'
+   set role = 'main_coordinator'
    where user_id = 'PASTE-USER-UUID-HERE';
    ```
 
-   Authenticated users cannot assign or change roles themselves. Row-level
-   security allows students to read academic content, while only coordinators
-   can create, edit, or delete it.
+   Use `student_coordinator` for student coordinators or `teacher` for teachers.
+   Multiple main coordinators are supported. A Supabase project administrator
+   must grant staff roles with SQL; there is no in-app role assignment. Never
+   assign staff roles to an unverified account. Teachers and coordinators can
+   publish academic content; cohort and account administration is restricted
+   to their respective coordinator roles.
+
+5. Link the Supabase CLI to the project, configure the Edge Function secret,
+   and deploy the Edge Functions:
+
+   ```powershell
+   supabase link --project-ref YOUR-PROJECT-REF
+   supabase secrets set SUPABASE_SERVICE_ROLE_KEY=YOUR-SERVICE-ROLE-KEY
+   supabase functions deploy delete-user
+   supabase functions deploy import-students
+   supabase functions deploy sign-in-admission --no-verify-jwt
+   supabase functions deploy change-import-password
+   ```
+
+   (`supabase/config.toml` also sets `verify_jwt = false` for `sign-in-admission`.)
+   Get the service-role key from Supabase Project Settings. Keep it only in
+   Supabase secrets—never in `.env.local`, frontend code, or Git. Permanent
+   deletion reassigns authored academic records to the acting main coordinator
+   and writes an audit entry; reports are retained.
+
+6. In **Authentication > Email Templates > Magic Link** in the Supabase
+   Dashboard, include `{{ .Token }}` in the email body (for example:
+   `Your Student Partner verification code is: <strong>{{ .Token }}</strong>`).
+   Imported students receive this single OTP email when they first sign in with
+   the temporary batch password and must verify it alongside choosing a
+   personal password before entering the app.
 
 Coordinators can attach an optional PDF (up to 10 MB) to a syllabus entry or a
 JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files are stored in a
 private Supabase Storage bucket and displayed using temporary signed links.
+Student profiles include department, admission year, semester, skills,
+interests, optional GitHub/LinkedIn links, and a short bio. Teachers have a
+directory profile with department, title, and bio. Profile completion can be
+deferred. Student coordinators can preview batch-semester changes and make
+audited individual corrections; confidential reports and their optional
+evidence are visible only to the reporter and main coordinators.
 
 Each developer needs their own `frontend/.env.local`; it is ignored by Git.
 Never commit `.env` files, passwords, or Supabase service-role keys.
@@ -88,11 +123,16 @@ Never commit `.env` files, passwords, or Supabase service-role keys.
    project, and documented roles.
 2. **Identity and academic content:** sign-in, student profiles, coordinator
    permissions, syllabus, announcements, and events.
-3. **Collaboration:** discussions, resource sharing, project showcase, and
+3. **Onboarding and coordination:** profile completion, teacher directory,
+   audited cohort updates, confidential reports, main-coordinator controls,
+   and CSV/XLSX student import with single-email OTP activation, admission-number
+   sign-in, and latest-batch rollback. The in-app walkthrough will be added
+   after the feature set stabilizes.
+4. **Collaboration:** discussions, resource sharing, project showcase, and
    teammate discovery.
-4. **AI prototype:** approved-content retrieval with citations and a clear
+5. **AI prototype:** approved-content retrieval with citations and a clear
    “not found” response; then content categorization.
-5. **Evaluation and release:** test questions, correctness measurement, student
+6. **Evaluation and release:** test questions, correctness measurement, student
    usability/acceptance feedback, fixes, and final documentation/demo.
 
 ## Team workflow

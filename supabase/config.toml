@@ -1,0 +1,15 @@
+[auth]
+site_url = "http://localhost:5173"
+additional_redirect_urls = ["http://localhost:5173"]
+
+[functions.sign-in-admission]
+verify_jwt = false
+
+[functions.import-students]
+verify_jwt = false
+
+[functions.change-import-password]
+verify_jwt = false
+
+[functions.delete-user]
+verify_jwt = false

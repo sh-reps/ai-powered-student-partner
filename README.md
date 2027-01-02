@@ -104,9 +104,15 @@ docs are at `http://127.0.0.1:8000/docs`.
    the temporary batch password and must verify it alongside choosing a
    personal password before entering the app.
 
-Coordinators can attach an optional PDF (up to 10 MB) to a syllabus entry or a
-JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files are stored in a
-private Supabase Storage bucket and displayed using temporary signed links.
+Students and staff can browse KTU-style learning resources organized by batch,
+department, semester, and course (`Syllabus`, `Notes`, `PYQ`) and upload study
+documents (PDF, Word, PowerPoint, Excel, CSV, TXT, or images up to 20 MB)
+stored in the private `resource-files` bucket. Only coordinators and teachers
+can add new batches, departments, or courses; students choose from existing
+catalog dropdowns and submit uploads for approval. Coordinators and teachers can
+also attach a JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files
+are stored in private Supabase Storage buckets and displayed using temporary
+signed links.
 Student profiles include department, admission year, semester, skills,
 interests, optional GitHub/LinkedIn links, and a short bio. Teachers have a
 directory profile with department, title, and bio. Profile completion can be

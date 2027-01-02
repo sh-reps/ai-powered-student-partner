@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { User } from '@supabase/supabase-js'
 import parseSpreadsheet from 'tabularjs'
+import Resources from './resources/Resources'
 import type {
   Announcement,
   AdminAccount,
   AppRole,
   BehaviorReport,
   CampusEvent,
+  Course,
   Profile,
-  SyllabusEntry,
+  Resource,
   TeacherDirectoryEntry,
 } from '../lib/database.types'
 import { getFunctionErrorMessage, type AppSupabaseClient } from '../lib/supabase'
@@ -20,7 +22,7 @@ type DashboardProps = {
 
 type TabKey =
   | 'overview'
-  | 'syllabus'
+  | 'resources'
   | 'announcements'
   | 'events'
   | 'teachers'
@@ -28,7 +30,7 @@ type TabKey =
   | 'reports'
   | 'admin'
   | 'profile'
-type ContentTab = Extract<TabKey, 'syllabus' | 'announcements' | 'events'>
+type ContentTab = Extract<TabKey, 'announcements' | 'events'>
 type Notice = { kind: 'success' | 'error'; text: string }
 const currentYear = new Date().getFullYear()
 type ProfileForm = {
@@ -71,15 +73,8 @@ function canManageCoordinatorTools(role: AppRole) {
 }
 
 type ContentDraft = {
-  semester: string
-  subject_code: string
-  subject_name: string
   title: string
-  content: string
   body: string
-  pdfFile: File | null
-  pdfPath: string | null
-  removePdf: boolean
   posterFile: File | null
   posterPath: string | null
   removePoster: boolean
@@ -90,11 +85,7 @@ type ContentDraft = {
 }
 
 type ContentTextField =
-  | 'semester'
-  | 'subject_code'
-  | 'subject_name'
   | 'title'
-  | 'content'
   | 'body'
   | 'details'
   | 'starts_at'
@@ -169,15 +160,8 @@ async function parseStudentSpreadsheet(file: File): Promise<StudentImportRow[]> 
 }
 
 const emptyDraft: ContentDraft = {
-  semester: '',
-  subject_code: '',
-  subject_name: '',
   title: '',
-  content: '',
   body: '',
-  pdfFile: null,
-  pdfPath: null,
-  removePdf: false,
   posterFile: null,
   posterPath: null,
   removePoster: false,
@@ -242,7 +226,7 @@ async function removeAttachments(client: AppSupabaseClient, paths: string[]) {
 
 const navigation: { key: TabKey; label: string }[] = [
   { key: 'overview', label: 'Overview' },
-  { key: 'syllabus', label: 'Syllabus' },
+  { key: 'resources', label: 'Resources' },
   { key: 'announcements', label: 'Announcements' },
   { key: 'events', label: 'Events' },
   { key: 'teachers', label: 'Teachers' },
@@ -305,11 +289,11 @@ function NavIcon({ tab }: { tab: TabKey }) {
       </svg>
     )
   }
-  if (tab === 'syllabus') {
+  if (tab === 'resources') {
     return (
       <svg {...common}>
-        <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z" />
-        <path d="M4 17.5A2.5 2.5 0 0 1 6.5 15H20M8 7h8M8 10h8" />
+        <path d="M5 3.5h9l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20z" />
+        <path d="M14 3.5v5h5M8.5 12h7M8.5 15.5h5" />
       </svg>
     )
   }
@@ -458,7 +442,8 @@ function Dashboard({ client, user }: DashboardProps) {
   const [activeTab, setActiveTab] = useState<TabKey>('overview')
   const [profile, setProfile] = useState<Profile | null>(null)
   const [role, setRole] = useState<AppRole>('student')
-  const [syllabus, setSyllabus] = useState<SyllabusEntry[]>([])
+  const [courses, setCourses] = useState<Course[]>([])
+  const [approvedResources, setApprovedResources] = useState<Resource[]>([])
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [events, setEvents] = useState<CampusEvent[]>([])
   const [teacherProfiles, setTeacherProfiles] = useState<TeacherDirectoryEntry[]>([])
@@ -491,14 +476,16 @@ function Dashboard({ client, user }: DashboardProps) {
       const [
         profileResult,
         roleResult,
-        syllabusResult,
+        coursesResult,
+        resourcesResult,
         announcementsResult,
         eventsResult,
         teacherProfilesResult,
       ] = await Promise.all([
         client.from('profiles').select('*').eq('id', user.id).maybeSingle(),
         client.from('user_roles').select('role').eq('user_id', user.id).maybeSingle(),
-        client.from('syllabus_entries').select('*').order('semester').order('subject_code'),
+        client.from('courses').select('*').order('semester').order('code'),
+        client.from('resources').select('*').eq('status', 'approved').order('created_at', { ascending: false }),
         client.from('announcements').select('*').order('published_at', { ascending: false }),
         client.from('events').select('*').order('starts_at'),
         client.rpc('list_teacher_directory'),
@@ -514,7 +501,8 @@ function Dashboard({ client, user }: DashboardProps) {
       const errors = [
         profileResult.error,
         roleResult.error,
-        syllabusResult.error,
+        coursesResult.error,
+        resourcesResult.error,
         announcementsResult.error,
         eventsResult.error,
         teacherProfilesResult.error,
@@ -526,7 +514,6 @@ function Dashboard({ client, user }: DashboardProps) {
       }
 
       if (
-        !syllabusResult.data ||
         !announcementsResult.data ||
         !eventsResult.data
       ) {
@@ -569,7 +556,8 @@ function Dashboard({ client, user }: DashboardProps) {
           text: 'Your account role could not be loaded. You have student access until an administrator checks the account.',
         })
       }
-      setSyllabus(syllabusResult.data)
+      setCourses(coursesResult.data ?? [])
+      setApprovedResources(resourcesResult.data ?? [])
       setAnnouncements(announcementsResult.data)
       setEvents(eventsResult.data)
       setTeacherProfiles(teacherProfilesResult.data ?? [])
@@ -726,21 +714,6 @@ function Dashboard({ client, user }: DashboardProps) {
     }
   }
 
-  function startSyllabusEdit(entry: SyllabusEntry) {
-    setActiveTab('syllabus')
-    setEditingId(entry.id)
-    setFormOpen(true)
-    setDraft({
-      ...emptyDraft,
-      semester: entry.semester.toString(),
-      subject_code: entry.subject_code,
-      subject_name: entry.subject_name,
-      title: entry.title,
-      content: entry.content,
-      pdfPath: entry.pdf_path,
-    })
-  }
-
   function startAnnouncementEdit(item: Announcement) {
     setActiveTab('announcements')
     setEditingId(item.id)
@@ -784,37 +757,7 @@ function Dashboard({ client, user }: DashboardProps) {
     const previousPaths: string[] = []
 
     try {
-      if (activeTab === 'syllabus') {
-        let pdfPath = draft.removePdf ? null : draft.pdfPath
-        if (draft.pdfFile) {
-          pdfPath = await uploadAttachment(client, 'syllabus', user.id, draft.pdfFile)
-          uploadedPaths.push(pdfPath)
-        }
-        if (editingId && draft.pdfPath && draft.pdfPath !== pdfPath) {
-          previousPaths.push(draft.pdfPath)
-        }
-        const payload = {
-          semester: Number(draft.semester),
-          subject_code: draft.subject_code.trim(),
-          subject_name: draft.subject_name.trim(),
-          title: draft.title.trim(),
-          content: draft.content.trim(),
-          pdf_path: pdfPath,
-        }
-        const result = editingId
-          ? await client
-              .from('syllabus_entries')
-              .update(payload)
-              .eq('id', editingId)
-              .select('id')
-              .maybeSingle()
-          : await client
-              .from('syllabus_entries')
-              .insert({ ...payload, created_by: user.id })
-              .select('id')
-              .maybeSingle()
-        requestError = result.error ?? (!result.data ? { message: 'No syllabus entry was changed. Verify coordinator access and try again.' } : null)
-      } else if (activeTab === 'announcements') {
+      if (activeTab === 'announcements') {
         let posterPath = draft.removePoster ? null : draft.posterPath
         if (draft.posterFile) {
           posterPath = await uploadAttachment(client, 'announcements', user.id, draft.posterFile)
@@ -894,7 +837,7 @@ function Dashboard({ client, user }: DashboardProps) {
               }
             : {
                 kind: 'success',
-                text: `${activeTab === 'syllabus' ? 'Syllabus entry' : activeTab.slice(0, -1)} ${editingId ? 'updated' : 'published'}.`,
+                text: `${activeTab.slice(0, -1)} ${editingId ? 'updated' : 'published'}.`,
               },
         )
         closeEditor()
@@ -920,19 +863,15 @@ function Dashboard({ client, user }: DashboardProps) {
     if (!window.confirm('Delete this item? This cannot be undone.')) return
     setNotice(null)
     const attachment =
-      table === 'syllabus'
-        ? syllabus.find((item) => item.id === id)?.pdf_path
-        : table === 'announcements'
-          ? announcements.find((item) => item.id === id)?.poster_path
-          : null
+      table === 'announcements'
+        ? announcements.find((item) => item.id === id)?.poster_path
+        : null
 
     try {
       const result =
-        table === 'syllabus'
-          ? await client.from('syllabus_entries').delete().eq('id', id).select('id').maybeSingle()
-          : table === 'announcements'
-            ? await client.from('announcements').delete().eq('id', id).select('id').maybeSingle()
-            : await client.from('events').delete().eq('id', id).select('id').maybeSingle()
+        table === 'announcements'
+          ? await client.from('announcements').delete().eq('id', id).select('id').maybeSingle()
+          : await client.from('events').delete().eq('id', id).select('id').maybeSingle()
 
       if (result.error) {
         setNotice({ kind: 'error', text: result.error.message })
@@ -967,12 +906,11 @@ function Dashboard({ client, user }: DashboardProps) {
     setDraft((current) => ({ ...current, [field]: value }))
   }
 
-  function setDraftFile(field: 'pdfFile' | 'posterFile', file: File | null) {
+  function setDraftPoster(file: File | null) {
     if (file) {
-      const kind = field === 'pdfFile' ? 'pdf' : 'poster'
-      const validationError = validateAttachment(file, kind)
+      const validationError = validateAttachment(file, 'poster')
       if (validationError) {
-        setDraft((current) => ({ ...current, [field]: null }))
+        setDraft((current) => ({ ...current, posterFile: null }))
         setNotice({ kind: 'error', text: validationError })
         return
       }
@@ -981,13 +919,13 @@ function Dashboard({ client, user }: DashboardProps) {
     setNotice(null)
     setDraft((current) => ({
       ...current,
-      [field]: file,
-      [field === 'pdfFile' ? 'removePdf' : 'removePoster']: false,
+      posterFile: file,
+      removePoster: false,
     }))
   }
 
-  function setDraftFlag(field: 'removePdf' | 'removePoster', value: boolean) {
-    setDraft((current) => ({ ...current, [field]: value }))
+  function setRemovePoster(value: boolean) {
+    setDraft((current) => ({ ...current, removePoster: value }))
   }
 
   const pageTitle = navigation.find((item) => item.key === activeTab)?.label
@@ -1087,9 +1025,10 @@ function Dashboard({ client, user }: DashboardProps) {
             <Overview
               announcements={announcements}
               client={client}
+              courses={courses}
               events={upcomingEvents}
               profile={profile}
-              syllabus={syllabus}
+              resources={approvedResources}
               onNavigate={setActiveTab}
             />
           ) : !loadError && activeTab === 'profile' ? (
@@ -1110,6 +1049,13 @@ function Dashboard({ client, user }: DashboardProps) {
             <BehaviorReportsPage client={client} userId={user.id} role={role} />
           ) : !loadError && activeTab === 'admin' && canManageCoordinatorTools(role) ? (
             <CoordinatorToolsPage client={client} currentUserId={user.id} />
+          ) : !loadError && activeTab === 'resources' ? (
+            <Resources
+              client={client}
+              role={role}
+              user={user}
+              onCatalogChanged={loadData}
+            />
           ) : !loadError && isContentTab(activeTab) ? (
             <ContentPage
               activeTab={activeTab}
@@ -1122,12 +1068,10 @@ function Dashboard({ client, user }: DashboardProps) {
               formOpen={formOpen}
               saving={saving}
               setDraftField={setDraftField}
-              setDraftFile={setDraftFile}
-              setDraftFlag={setDraftFlag}
+              setDraftPoster={setDraftPoster}
+              setRemovePoster={setRemovePoster}
               startAnnouncementEdit={startAnnouncementEdit}
               startEventEdit={startEventEdit}
-              startSyllabusEdit={startSyllabusEdit}
-              syllabus={syllabus}
               onCancel={closeEditor}
               onDelete={handleDelete}
               onOpenForm={() => {
@@ -1184,31 +1128,45 @@ function Dashboard({ client, user }: DashboardProps) {
 }
 
 function isContentTab(tab: TabKey): tab is ContentTab {
-  return tab === 'syllabus' || tab === 'announcements' || tab === 'events'
+  return tab === 'announcements' || tab === 'events'
 }
 
 type OverviewProps = {
   announcements: Announcement[]
   client: AppSupabaseClient
+  courses: Course[]
   events: CampusEvent[]
   profile: Profile | null
-  syllabus: SyllabusEntry[]
+  resources: Resource[]
   onNavigate: (tab: TabKey) => void
 }
 
 function Overview({
   announcements,
   client,
+  courses,
   events,
   profile,
-  syllabus,
+  resources,
   onNavigate,
 }: OverviewProps) {
   const [selectedSemester, setSelectedSemester] = useState<number | null>(null)
-  const semesters = [...new Set(syllabus.map((entry) => entry.semester))].sort(
+  const courseById = new Map(courses.map((course) => [course.id, course]))
+  const featuredItems = resources.flatMap((resource) => {
+    const course = courseById.get(resource.course_id)
+    if (!course) return []
+    return [{
+      id: resource.id,
+      semester: course.semester,
+      code: course.code,
+      subjectName: course.name,
+      title: resource.title,
+    }]
+  })
+  const semesters = [...new Set(featuredItems.map((entry) => entry.semester))].sort(
     (first, second) => first - second,
   )
-  const visibleSyllabus = syllabus
+  const visibleLibrary = featuredItems
     .filter((entry) => selectedSemester === null || entry.semester === selectedSemester)
     .slice(0, 3)
 
@@ -1219,12 +1177,12 @@ function Overview({
           <p className="eyebrow">Your campus learning hub</p>
           <h2>Discover what you can learn, {profile?.full_name ?? 'student'}.</h2>
           <p>
-            Find your syllabus, stay in the loop, and explore what is happening
-            around campus.
+            Browse notes, PYQs, and syllabus materials, stay in the loop, and explore what is
+            happening around campus.
           </p>
           <div className="welcome-details">
             <span className="welcome-detail">
-              <NavIcon tab="syllabus" />
+              <NavIcon tab="resources" />
               {profile?.department || 'College community'}
             </span>
             {profile?.semester && (
@@ -1235,10 +1193,10 @@ function Overview({
           </div>
           <button
             className="button button-primary welcome-action"
-            onClick={() => onNavigate('syllabus')}
+            onClick={() => onNavigate('resources')}
             type="button"
           >
-            Explore syllabus <span aria-hidden="true">→</span>
+            Explore resources <span aria-hidden="true">→</span>
           </button>
         </div>
         <div className="welcome-art" aria-hidden="true">
@@ -1256,13 +1214,13 @@ function Overview({
         <div className="section-title-row">
           <div>
             <p className="eyebrow">Your academic library</p>
-            <h2>Explore the syllabus</h2>
+            <h2>Explore the resources</h2>
           </div>
-          <button className="text-button panel-link" onClick={() => onNavigate('syllabus')} type="button">
+          <button className="text-button panel-link" onClick={() => onNavigate('resources')} type="button">
             Browse all <span aria-hidden="true">→</span>
           </button>
         </div>
-        <div className="semester-filters" aria-label="Filter syllabus by semester">
+        <div className="semester-filters" aria-label="Filter resources by semester">
           <button
             aria-pressed={selectedSemester === null}
             className={`semester-filter${selectedSemester === null ? ' semester-filter-active' : ''}`}
@@ -1283,39 +1241,39 @@ function Overview({
             </button>
           ))}
         </div>
-        {visibleSyllabus.length === 0 ? (
+        {visibleLibrary.length === 0 ? (
           <div className="syllabus-empty">
-            <span className="syllabus-empty-icon"><NavIcon tab="syllabus" /></span>
+            <span className="syllabus-empty-icon"><NavIcon tab="resources" /></span>
             <div>
-              <strong>{syllabus.length === 0 ? 'Your syllabus library is ready' : 'No entries for this semester yet'}</strong>
+              <strong>{featuredItems.length === 0 ? 'Your resource library is ready' : 'No entries for this semester yet'}</strong>
               <p>
-                {syllabus.length === 0
-                  ? 'Academic materials will appear here when a coordinator adds them.'
-                  : 'Choose another semester to see available syllabus entries.'}
+                {featuredItems.length === 0
+                  ? 'Notes, PYQs, and syllabus files will appear here once approved.'
+                  : 'Choose another semester to see available learning resources.'}
               </p>
             </div>
           </div>
         ) : (
           <div className="featured-grid">
-            {visibleSyllabus.map((entry, index) => (
+            {visibleLibrary.map((entry, index) => (
               <article className={`featured-card featured-card-${index + 1}`} key={entry.id}>
                 <div className="featured-card-art" aria-hidden="true">
                   <span className="featured-art-orbit" />
                   <span className="featured-art-symbol">
-                    <NavIcon tab="syllabus" />
+                    <NavIcon tab="resources" />
                   </span>
-                  <span className="featured-art-code">{entry.subject_code}</span>
+                  <span className="featured-art-code">{entry.code}</span>
                 </div>
                 <div className="featured-card-content">
-                  <span className="featured-card-kicker">SEM {entry.semester} <span>·</span> {entry.subject_code}</span>
-                  <h3>{entry.subject_name}</h3>
+                  <span className="featured-card-kicker">SEM {entry.semester} <span>·</span> {entry.code}</span>
+                  <h3>{entry.subjectName}</h3>
                   <p>{entry.title}</p>
                   <button
                     className="featured-card-link"
-                    onClick={() => onNavigate('syllabus')}
+                    onClick={() => onNavigate('resources')}
                     type="button"
                   >
-                    Open syllabus <span aria-hidden="true">→</span>
+                    Open resources <span aria-hidden="true">→</span>
                   </button>
                 </div>
               </article>
@@ -2649,12 +2607,10 @@ type ContentPageProps = {
   formOpen: boolean
   saving: boolean
   setDraftField: (field: ContentTextField, value: string) => void
-  setDraftFile: (field: 'pdfFile' | 'posterFile', file: File | null) => void
-  setDraftFlag: (field: 'removePdf' | 'removePoster', value: boolean) => void
+  setDraftPoster: (file: File | null) => void
+  setRemovePoster: (value: boolean) => void
   startAnnouncementEdit: (item: Announcement) => void
   startEventEdit: (item: CampusEvent) => void
-  startSyllabusEdit: (item: SyllabusEntry) => void
-  syllabus: SyllabusEntry[]
   onCancel: () => void
   onDelete: (table: ContentTab, id: string) => void
   onOpenForm: () => void
@@ -2672,28 +2628,23 @@ function ContentPage({
   formOpen,
   saving,
   setDraftField,
-  setDraftFile,
-  setDraftFlag,
+  setDraftPoster,
+  setRemovePoster,
   startAnnouncementEdit,
   startEventEdit,
-  startSyllabusEdit,
-  syllabus,
   onCancel,
   onDelete,
   onOpenForm,
   onSubmit,
 }: ContentPageProps) {
   const labels = {
-    syllabus: { eyebrow: 'Academic reference', title: 'Syllabus' },
     announcements: { eyebrow: 'Campus updates', title: 'Announcements' },
     events: { eyebrow: 'Dates to know', title: 'Events' },
   }[activeTab]
   const isEmpty =
-    activeTab === 'syllabus'
-      ? syllabus.length === 0
-      : activeTab === 'announcements'
-        ? announcements.length === 0
-        : events.length === 0
+    activeTab === 'announcements'
+      ? announcements.length === 0
+      : events.length === 0
 
   return (
     <section className="content-page">
@@ -2704,7 +2655,7 @@ function ContentPage({
         </div>
         {canManage && (
           <button className="button button-primary" onClick={onOpenForm} type="button">
-            Add {activeTab === 'syllabus' ? 'syllabus entry' : activeTab.slice(0, -1)}
+            Add {activeTab.slice(0, -1)}
           </button>
         )}
       </div>
@@ -2715,85 +2666,7 @@ function ContentPage({
             <h3>{editingId ? 'Edit item' : 'Add new item'}</h3>
             <button className="text-button" onClick={onCancel} type="button">Cancel</button>
           </div>
-          {activeTab === 'syllabus' ? (
-            <>
-              <div className="form-grid">
-                <label>
-                  Semester
-                  <input
-                    max={12}
-                    min={1}
-                    name="semester"
-                    onChange={(event) => setDraftField('semester', event.target.value)}
-                    required
-                    type="number"
-                    value={draft.semester}
-                  />
-                </label>
-                <label>
-                  Subject code
-                  <input
-                    maxLength={30}
-                    onChange={(event) => setDraftField('subject_code', event.target.value)}
-                    required
-                    value={draft.subject_code}
-                  />
-                </label>
-                <label>
-                  Subject name
-                  <input
-                    maxLength={150}
-                    onChange={(event) => setDraftField('subject_name', event.target.value)}
-                    required
-                    value={draft.subject_name}
-                  />
-                </label>
-                <label>
-                  Topic or document title
-                  <input
-                    maxLength={150}
-                    onChange={(event) => setDraftField('title', event.target.value)}
-                    required
-                    value={draft.title}
-                  />
-                </label>
-                <label className="field-full">
-                  Syllabus details
-                  <textarea
-                    maxLength={10000}
-                    onChange={(event) => setDraftField('content', event.target.value)}
-                    required
-                    rows={5}
-                    value={draft.content}
-                  />
-                </label>
-                <label className="field-full">
-                  Attach syllabus PDF (optional)
-                  <input
-                    accept="application/pdf,.pdf"
-                    onChange={(event) =>
-                      setDraftFile('pdfFile', event.currentTarget.files?.[0] ?? null)
-                    }
-                    type="file"
-                  />
-                  <span className="field-hint">PDF only, up to 10 MB.</span>
-                </label>
-                {draft.pdfPath && (
-                  <div className="field-full attachment-editor-current">
-                    <PrivateAttachment client={client} kind="pdf" path={draft.pdfPath} />
-                    <label className="attachment-remove">
-                      <input
-                        checked={draft.removePdf}
-                        onChange={(event) => setDraftFlag('removePdf', event.target.checked)}
-                        type="checkbox"
-                      />
-                      Remove attached PDF
-                    </label>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : activeTab === 'announcements' ? (
+          {activeTab === 'announcements' ? (
             <div className="form-grid">
               <label className="field-full">
                 Title
@@ -2819,7 +2692,7 @@ function ContentPage({
                 <input
                   accept="image/jpeg,image/png,image/webp"
                   onChange={(event) =>
-                    setDraftFile('posterFile', event.currentTarget.files?.[0] ?? null)
+                    setDraftPoster(event.currentTarget.files?.[0] ?? null)
                   }
                   type="file"
                 />
@@ -2831,7 +2704,7 @@ function ContentPage({
                   <label className="attachment-remove">
                     <input
                       checked={draft.removePoster}
-                      onChange={(event) => setDraftFlag('removePoster', event.target.checked)}
+                      onChange={(event) => setRemovePoster(event.target.checked)}
                       type="checkbox"
                     />
                     Remove poster image
@@ -2908,7 +2781,7 @@ function ContentPage({
       ) : isEmpty ? (
         <div className="panel empty-panel">
           <span className="empty-icon" aria-hidden="true">＋</span>
-          <h3>No {activeTab === 'syllabus' ? 'syllabus entries' : activeTab} yet</h3>
+          <h3>No {activeTab} yet</h3>
           <p>
             {canManage
               ? 'Add the first item so students can find it here.'
@@ -2917,25 +2790,6 @@ function ContentPage({
         </div>
       ) : (
         <div className="record-list">
-          {activeTab === 'syllabus' &&
-            syllabus.map((item) => (
-              <article className="panel record-card" key={item.id}>
-                <div className="record-meta">
-                  <span className="record-tag">SEMESTER {item.semester}</span>
-                  <span className="record-code">{item.subject_code}</span>
-                  {canManage && (
-                    <RecordActions
-                      onDelete={() => onDelete('syllabus', item.id)}
-                      onEdit={() => startSyllabusEdit(item)}
-                    />
-                  )}
-                </div>
-                <h3>{item.title}</h3>
-                <p className="record-subtitle">{item.subject_name}</p>
-                <p className="record-body preserve-lines">{item.content}</p>
-                {item.pdf_path && <PrivateAttachment client={client} kind="pdf" path={item.pdf_path} />}
-              </article>
-            ))}
           {activeTab === 'announcements' &&
             announcements.map((item) => (
               <article className="panel record-card" key={item.id}>

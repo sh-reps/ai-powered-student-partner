@@ -109,10 +109,14 @@ department, semester, and course (`Syllabus`, `Notes`, `PYQ`) and upload study
 documents (PDF, Word, PowerPoint, Excel, CSV, TXT, or images up to 20 MB)
 stored in the private `resource-files` bucket. Only coordinators and teachers
 can add new batches, departments, or courses; students choose from existing
-catalog dropdowns and submit uploads for approval. Coordinators and teachers can
-also attach a JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files
-are stored in private Supabase Storage buckets and displayed using temporary
-signed links.
+catalog dropdowns and submit uploads for approval. Coordinators and teachers
+can attach an optional PDF (up to 10 MB) to a syllabus entry and a JPG, PNG, or
+WebP poster (up to 5 MB) to an announcement. Students can submit announcements
+for coordinator or teacher approval before publication; announcements support
+event dates, registration closing deadlines, event categories, a browse poster
+grid, and a unified calendar view. Resources, syllabus PDFs, and announcement
+posters are stored in private Supabase Storage buckets and displayed using
+temporary signed links.
 Student profiles include department, admission year, semester, skills,
 interests, optional GitHub/LinkedIn links, and a short bio. Teachers have a
 directory profile with department, title, and bio. Profile completion can be

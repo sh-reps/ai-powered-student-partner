@@ -129,6 +129,43 @@ export type TeacherDirectoryEntry = {
   linkedin_url: string | null
 }
 
+export type ResourceType = 'syllabus' | 'notes' | 'pyq'
+export type ResourceStatus = 'pending' | 'approved' | 'rejected'
+
+export type Department = {
+  id: string
+  name: string
+  created_at: string
+  updated_at: string
+}
+
+export type Course = {
+  id: string
+  batch: string
+  department_id: string
+  semester: number
+  code: string
+  name: string
+  created_at: string
+  updated_at: string
+}
+
+export type Resource = {
+  id: string
+  course_id: string
+  type: ResourceType
+  title: string
+  file_path: string
+  status: ResourceStatus
+  uploaded_by: string | null
+  uploaded_by_name: string
+  reviewed_by: string | null
+  reviewed_at: string | null
+  rejection_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type Database = {
   public: {
     Tables: {
@@ -215,6 +252,31 @@ export type Database = {
         },
         never,
         never
+      >
+      departments: Table<
+        Department,
+        Pick<Department, 'name'> & Partial<Pick<Department, 'id' | 'created_at' | 'updated_at'>>,
+        never
+      >
+      courses: Table<
+        Course,
+        Omit<Course, 'id' | 'created_at' | 'updated_at'> &
+          Partial<Pick<Course, 'id' | 'created_at' | 'updated_at'>>,
+        never
+      >
+      resources: Table<
+        Resource,
+        Omit<
+          Resource,
+          'id' | 'created_at' | 'updated_at' | 'uploaded_by' | 'uploaded_by_name'
+        > &
+          Partial<
+            Pick<
+              Resource,
+              'id' | 'created_at' | 'updated_at' | 'uploaded_by' | 'uploaded_by_name'
+            >
+          >,
+        Partial<Omit<Resource, 'id' | 'created_at' | 'updated_at'>>
       >
     }
     Views: Record<string, never>

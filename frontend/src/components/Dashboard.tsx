@@ -3,6 +3,7 @@ import type { User } from '@supabase/supabase-js'
 import parseSpreadsheet from 'tabularjs'
 import { AnnouncementsHub } from './AnnouncementsHub'
 import { PrivateAttachment } from './PrivateAttachment'
+import Resources from './resources/Resources'
 import {
   maxPdfSize,
   removeAttachments,
@@ -15,7 +16,9 @@ import type {
   AppRole,
   BehaviorReport,
   CampusEvent,
+  Course,
   Profile,
+  Resource,
   SyllabusEntry,
   TeacherDirectoryEntry,
 } from '../lib/database.types'
@@ -29,6 +32,7 @@ type DashboardProps = {
 type TabKey =
   | 'overview'
   | 'syllabus'
+  | 'resources'
   | 'announcements'
   | 'teachers'
   | 'cohort'
@@ -170,6 +174,7 @@ const emptySyllabusDraft: SyllabusDraft = {
 const navigation: { key: TabKey; label: string }[] = [
   { key: 'overview', label: 'Overview' },
   { key: 'syllabus', label: 'Syllabus' },
+  { key: 'resources', label: 'Resources' },
   { key: 'announcements', label: 'Announcements' },
   { key: 'teachers', label: 'Teachers' },
   { key: 'cohort', label: 'Cohort updates' },
@@ -215,7 +220,7 @@ function NavIcon({ tab }: { tab: TabKey }) {
       </svg>
     )
   }
-  if (tab === 'syllabus') {
+  if (tab === 'syllabus' || tab === 'resources') {
     return (
       <svg {...common}>
         <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z" />
@@ -278,6 +283,8 @@ function Dashboard({ client, user }: DashboardProps) {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [role, setRole] = useState<AppRole>('student')
   const [syllabus, setSyllabus] = useState<SyllabusEntry[]>([])
+  const [courses, setCourses] = useState<Course[]>([])
+  const [approvedResources, setApprovedResources] = useState<Resource[]>([])
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [events, setEvents] = useState<CampusEvent[]>([])
   const [teacherProfiles, setTeacherProfiles] = useState<TeacherDirectoryEntry[]>([])
@@ -311,6 +318,8 @@ function Dashboard({ client, user }: DashboardProps) {
         profileResult,
         roleResult,
         syllabusResult,
+        coursesResult,
+        resourcesResult,
         announcementsResult,
         eventsResult,
         teacherProfilesResult,
@@ -318,6 +327,12 @@ function Dashboard({ client, user }: DashboardProps) {
         client.from('profiles').select('*').eq('id', user.id).maybeSingle(),
         client.from('user_roles').select('role').eq('user_id', user.id).maybeSingle(),
         client.from('syllabus_entries').select('*').order('semester').order('subject_code'),
+        client.from('courses').select('*').order('semester').order('code'),
+        client
+          .from('resources')
+          .select('*')
+          .eq('status', 'approved')
+          .order('created_at', { ascending: false }),
         client.from('announcements').select('*').order('event_at', { ascending: true }),
         client.from('events').select('*').order('starts_at'),
         client.rpc('list_teacher_directory'),
@@ -334,6 +349,8 @@ function Dashboard({ client, user }: DashboardProps) {
         profileResult.error,
         roleResult.error,
         syllabusResult.error,
+        coursesResult.error,
+        resourcesResult.error,
         announcementsResult.error,
         eventsResult.error,
         teacherProfilesResult.error,
@@ -346,6 +363,8 @@ function Dashboard({ client, user }: DashboardProps) {
 
       if (
         !syllabusResult.data ||
+        !coursesResult.data ||
+        !resourcesResult.data ||
         !announcementsResult.data ||
         !eventsResult.data
       ) {
@@ -389,6 +408,8 @@ function Dashboard({ client, user }: DashboardProps) {
         })
       }
       setSyllabus(syllabusResult.data)
+      setCourses(coursesResult.data)
+      setApprovedResources(resourcesResult.data)
       setAnnouncements(announcementsResult.data)
       setEvents(eventsResult.data)
       setTeacherProfiles(teacherProfilesResult.data ?? [])
@@ -844,8 +865,10 @@ function Dashboard({ client, user }: DashboardProps) {
             <Overview
               announcements={announcements}
               client={client}
+              courses={courses}
               events={upcomingEvents}
               profile={profile}
+              resources={approvedResources}
               syllabus={syllabus}
               onNavigate={navigateToTab}
             />
@@ -867,6 +890,13 @@ function Dashboard({ client, user }: DashboardProps) {
             <BehaviorReportsPage client={client} userId={user.id} role={role} />
           ) : !loadError && activeTab === 'admin' && canManageCoordinatorTools(role) ? (
             <CoordinatorToolsPage client={client} currentUserId={user.id} />
+          ) : !loadError && activeTab === 'resources' ? (
+            <Resources
+              client={client}
+              role={role}
+              user={user}
+              onCatalogChanged={loadData}
+            />
           ) : !loadError && activeTab === 'announcements' ? (
             <AnnouncementsHub
               announcements={announcements}
@@ -951,8 +981,10 @@ function Dashboard({ client, user }: DashboardProps) {
 type OverviewProps = {
   announcements: Announcement[]
   client: AppSupabaseClient
+  courses: Course[]
   events: CampusEvent[]
   profile: Profile | null
+  resources: Resource[]
   syllabus: SyllabusEntry[]
   onNavigate: (tab: TabKey, viewMode?: 'browse' | 'calendar') => void
 }
@@ -960,8 +992,10 @@ type OverviewProps = {
 function Overview({
   announcements,
   client,
+  courses,
   events,
   profile,
+  resources,
   syllabus,
   onNavigate,
 }: OverviewProps) {
@@ -972,6 +1006,13 @@ function Overview({
   )
   const visibleSyllabus = syllabus
     .filter((entry) => selectedSemester === null || entry.semester === selectedSemester)
+    .slice(0, 3)
+  const courseById = new Map(courses.map((course) => [course.id, course]))
+  const featuredResources = resources
+    .flatMap((resource) => {
+      const course = courseById.get(resource.course_id)
+      return course ? [{ resource, course }] : []
+    })
     .slice(0, 3)
 
   const approvedAnnouncements = announcements.filter((item) => item.status === 'approved')
@@ -1102,6 +1143,62 @@ function Overview({
                     type="button"
                   >
                     Open syllabus <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="featured-section">
+        <div className="section-title-row">
+          <div>
+            <p className="eyebrow">Shared study materials</p>
+            <h2>Learning resources</h2>
+          </div>
+          <button
+            className="text-button panel-link"
+            onClick={() => onNavigate('resources')}
+            type="button"
+          >
+            Browse all <span aria-hidden="true">→</span>
+          </button>
+        </div>
+        {featuredResources.length === 0 ? (
+          <div className="syllabus-empty">
+            <span className="syllabus-empty-icon"><NavIcon tab="resources" /></span>
+            <div>
+              <strong>Your resource library is ready</strong>
+              <p>Approved notes, PYQs, and syllabus files will appear here.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="featured-grid">
+            {featuredResources.map(({ resource, course }, index) => (
+              <article
+                className={`featured-card featured-card-${index + 1}`}
+                key={resource.id}
+              >
+                <div className="featured-card-art" aria-hidden="true">
+                  <span className="featured-art-orbit" />
+                  <span className="featured-art-symbol">
+                    <NavIcon tab="resources" />
+                  </span>
+                  <span className="featured-art-code">{course.code}</span>
+                </div>
+                <div className="featured-card-content">
+                  <span className="featured-card-kicker">
+                    SEM {course.semester} <span>·</span> {resource.type.toUpperCase()}
+                  </span>
+                  <h3>{course.name}</h3>
+                  <p>{resource.title}</p>
+                  <button
+                    className="featured-card-link"
+                    onClick={() => onNavigate('resources')}
+                    type="button"
+                  >
+                    Open resources <span aria-hidden="true">→</span>
                   </button>
                 </div>
               </article>

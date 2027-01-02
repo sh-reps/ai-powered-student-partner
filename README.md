@@ -104,9 +104,13 @@ docs are at `http://127.0.0.1:8000/docs`.
    the temporary batch password and must verify it alongside choosing a
    personal password before entering the app.
 
-Coordinators can attach an optional PDF (up to 10 MB) to a syllabus entry or a
-JPG, PNG, or WebP poster (up to 5 MB) to an announcement. Files are stored in a
-private Supabase Storage bucket and displayed using temporary signed links.
+Coordinators and teachers can attach an optional PDF (up to 10 MB) to a
+syllabus entry, and users can attach an optional JPG, PNG, or WebP poster (up to
+5 MB) to an announcement. Students can submit announcements for coordinator or
+teacher approval before publication; announcements support event dates,
+registration closing deadlines, event categories, a browse poster grid, and a
+unified calendar view. Files are stored in a private Supabase Storage bucket and
+displayed using temporary signed links.
 Student profiles include department, admission year, semester, skills,
 interests, optional GitHub/LinkedIn links, and a short bio. Teachers have a
 directory profile with department, title, and bio. Profile completion can be

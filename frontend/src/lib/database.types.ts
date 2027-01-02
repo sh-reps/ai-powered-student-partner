@@ -45,11 +45,39 @@ export type SyllabusEntry = {
   updated_at: string
 }
 
+export const ANNOUNCEMENT_EVENT_TYPES = [
+  'Workshop',
+  'Hackathon',
+  'Webinars',
+  'Techfest events',
+  'Sports',
+  'Arts',
+  'Others',
+  'Talks',
+  'College events',
+] as const
+
+export type AnnouncementEventType = (typeof ANNOUNCEMENT_EVENT_TYPES)[number]
+export type AnnouncementStatus = 'pending' | 'approved' | 'rejected'
+
 export type Announcement = {
   id: string
   title: string
   body: string
   poster_path: string | null
+  event_at: string
+  closing_at: string | null
+  conducted_by: string
+  registration_url: string | null
+  chief_guest: string | null
+  instructions: string | null
+  venue: string | null
+  event_type: AnnouncementEventType
+  status: AnnouncementStatus
+  submitted_by_name: string
+  reviewed_by: string | null
+  reviewed_at: string | null
+  rejection_reason: string
   published_at: string
   created_by: string
   created_at: string
@@ -123,8 +151,31 @@ export type Database = {
       >
       announcements: Table<
         Announcement,
-        Omit<Announcement, 'id' | 'published_at' | 'created_at' | 'updated_at'> &
-          Partial<Pick<Announcement, 'id' | 'published_at' | 'created_at' | 'updated_at'>>,
+        Omit<
+          Announcement,
+          | 'id'
+          | 'published_at'
+          | 'created_at'
+          | 'updated_at'
+          | 'submitted_by_name'
+          | 'reviewed_by'
+          | 'reviewed_at'
+          | 'rejection_reason'
+        > &
+          Partial<
+            Pick<
+              Announcement,
+              | 'id'
+              | 'published_at'
+              | 'created_at'
+              | 'updated_at'
+              | 'status'
+              | 'submitted_by_name'
+              | 'reviewed_by'
+              | 'reviewed_at'
+              | 'rejection_reason'
+            >
+          >,
         Partial<Omit<Announcement, 'id' | 'created_at' | 'updated_at'>>
       >
       events: Table<
